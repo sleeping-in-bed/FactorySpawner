@@ -84,6 +84,8 @@ class FBuildPlanGenerator
     const FString& GetMaterialSummary() const { return MaterialSummary; }
 
   private:
+    static constexpr int32 WarehouseFloor = -2;
+    static constexpr int32 SupermarketServiceFloor = -1;
     static constexpr double FoundationSize = 800.0;
     static constexpr double FoundationThickness = 100.0;
     static constexpr double ProductionLiftStagger = 250.0;
@@ -126,6 +128,7 @@ class FBuildPlanGenerator
         FVector Size = FVector::ZeroVector;
         double BeltLength = 0;
         int32 Lifts = 0;
+        int32 FloorCount = 0;
         TMap<TSubclassOf<UFGItemDescriptor>, int64> MaterialCosts;
         int64 TotalMaterials = 0;
     };
@@ -144,6 +147,14 @@ class FBuildPlanGenerator
         TOptional<double> AisleY;
         FVector Location() const;
         explicit operator bool() const { return Belt || Pipe; }
+    };
+
+    struct FStorageSlot
+    {
+        FString Material;
+        int32 Line;
+        double Rate;
+        FFlowPort Intake;
     };
 
     struct FRowConveyors
@@ -209,7 +220,7 @@ class FBuildPlanGenerator
     void SpawnLiftOrBeltAndConnect(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To);
     bool SpawnBeltAndConnect(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To,
                              TOptional<double> BypassX = {}, TOptional<double> FromAisleY = {},
-                             TOptional<double> ToAisleY = {}, bool bShortApproach = false);
+                             TOptional<double> ToAisleY = {}, bool bShortApproach = false, int32 BeltTier = 0);
     AFGBuildableConveyorLift* SpawnLift(const FVector& Location, double OutputZ, double InputYaw, double OutputYaw);
     void SpawnLiftAndConnect(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To);
     TArray<UFGPipeConnectionComponent*> SpawnPipeCross(const FVector& Location, const FRotator& Rotation = FRotator::ZeroRotator);
@@ -223,6 +234,12 @@ class FBuildPlanGenerator
     FString DescribeBlueprint(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows,
                               const FString& PreviousDescription) const;
     bool BuildProductionLogistics(const FProductionPlan& Plan, FString& OutError);
+    bool PrepareSupermarket(FString& OutError);
+    bool BuildSupermarketStorage(FString& OutError);
+    TArray<FFlowPort> SplitSupermarketInput(FFlowPort From, int32 Consumers, int32 InletTier,
+                                            TSubclassOf<UFGItemDescriptor> Item);
+    bool AddStorageSign(const FVector& Location, const FVector& Facing, TSubclassOf<UFGItemDescriptor> Item);
+    bool AddSupermarketFoundations(FString& OutError);
     bool ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<UFGItemDescriptor> Item, double Rate);
     bool ConnectPipeRoute(UFGPipeConnectionComponent* From, UFGPipeConnectionComponent* To,
                           TSubclassOf<UFGItemDescriptor> Item, double Rate, double& HeadCeiling);
@@ -262,6 +279,13 @@ class FBuildPlanGenerator
     // Layout state
     TMap<int32, FFloorLayout> Floors;
     TArray<FRowConveyors> RowConveyors;
+    TArray<FStorageSlot> StorageSlots;
+    FBox StorageBounds{ForceInit};
+    double StorageYaw = 0;
+    int32 StorageColumns = 1;
+    int32 ServiceColumns = 1;
+    int32 ServiceJunction = 0;
+    TSet<FIntPoint> WarehouseLiftTiles;
     TArray<int64> BiomassOffsets;
     TArray<FBiomassSection> BiomassSections;
     TArray<TArray<int32>> GeneratorRowLanes;

@@ -105,7 +105,9 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
             continue;
         }
         bool* Setting = nullptr;
-        if (Group.Equals(TEXT("compact"), ESearchCase::IgnoreCase))
+        if (Group.Equals(TEXT("supermarket"), ESearchCase::IgnoreCase))
+            Setting = &Out.bSupermarket;
+        else if (Group.Equals(TEXT("compact"), ESearchCase::IgnoreCase))
             Setting = &Out.bCompact;
         else if (Group.Equals(TEXT("vertical"), ESearchCase::IgnoreCase))
             Setting = &bVertical;
@@ -129,6 +131,36 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
                 return false;
             }
             *Setting = true;
+        }
+        else if (!Parts.IsEmpty() && Parts[0].Equals(TEXT("storage"), ESearchCase::IgnoreCase))
+        {
+            if (Out.Storage || Parts.Num() != 2)
+            {
+                Error = TEXT("Specify storage standard or storage industrial once.");
+                return false;
+            }
+            if (Parts[1].Equals(TEXT("standard"), ESearchCase::IgnoreCase))
+                Out.Storage = EBuildable::StorageStandard;
+            else if (Parts[1].Equals(TEXT("industrial"), ESearchCase::IgnoreCase))
+                Out.Storage = EBuildable::StorageIndustrial;
+            else
+            {
+                Error = TEXT("Use storage standard or storage industrial.");
+                return false;
+            }
+        }
+        else if (Group.RemoveFromStart(TEXT("supply "), ESearchCase::IgnoreCase))
+        {
+            double Rate;
+            Group.Split(TEXT("="), &Key, &Value);
+            Key.TrimStartAndEndInline();
+            Value.TrimStartAndEndInline();
+            if (Key.IsEmpty() || Out.Supplies.Contains(Key) || !PositiveRate(Value, Rate))
+            {
+                Error = TEXT("Specify each supplied material once with a positive rate, e.g. supply OreIron=270.");
+                return false;
+            }
+            Out.Supplies.Add(Key, Rate);
         }
         else if (Group.RemoveFromStart(TEXT("import "), ESearchCase::IgnoreCase))
         {
@@ -225,6 +257,16 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
     if (Out.bBurnFuel && Out.bBurnResidualFuel)
     {
         Error = TEXT("Choose either burnFuel or burnResidualFuel.");
+        return false;
+    }
+    if (!Out.bSupermarket && (Out.Storage || !Out.Supplies.IsEmpty()))
+    {
+        Error = TEXT("storage and supply require supermarket.");
+        return false;
+    }
+    if (Out.bSupermarket && (Out.bBurnFuel || Out.bBurnResidualFuel))
+    {
+        Error = TEXT("Use export for unused liquid fuel or residue in a supermarket.");
         return false;
     }
     if (!Out.Targets.IsEmpty())
@@ -594,8 +636,68 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         Resolved.Floors.Add(Recipe, Floor.Value);
     }
 
+    TArray<FString> TargetIds;
+    Resolved.Targets.GetKeys(TargetIds);
+    TargetIds.Sort();
+
     TArray<FProductionOrder> Orders;
-    if (!SolveProduction(Recipes, RawResources, Resolved, Orders, Plan.Imports, Plan.Exports, Error))
+    if (Request.bSupermarket)
+    {
+        Plan.Storage = Request.Storage.Get(EBuildable::StorageIndustrial);
+        for (const FString& Id : TargetIds)
+        {
+            if (IsFluid(Plan.Items.FindChecked(Id)) || Resolved.ExportByproducts.Contains(Id))
+            {
+                Error = TEXT("Supermarkets store solid products. Package fluid targets and use export for unwanted byproducts.");
+                return false;
+            }
+            FProductionRequest LineRequest = Resolved;
+            const double Target = Resolved.Targets.FindChecked(Id);
+            LineRequest.Targets.Reset();
+            LineRequest.Targets.Add(Id, Target);
+            TArray<FProductionOrder> LineOrders;
+            TMap<FString, double> Outputs;
+            auto& Line = Plan.SupermarketLines.Add_GetRef({Id, Target});
+            if (!SolveProduction(Recipes, RawResources, LineRequest, LineOrders, Line.Imports, Outputs, Error))
+                return false;
+            for (auto& Order : LineOrders)
+            {
+                Order.Line = Plan.SupermarketLines.Num() - 1;
+                Orders.Add(MoveTemp(Order));
+            }
+            for (const auto& Import : Line.Imports)
+                Plan.Imports.FindOrAdd(Import.Key) += Import.Value;
+            for (const auto& Output : Outputs)
+            {
+                if (Resolved.ExportByproducts.Contains(Output.Key))
+                {
+                    Line.Exports.Add(Output.Key, Output.Value);
+                    Plan.Exports.FindOrAdd(Output.Key) += Output.Value;
+                }
+                else if (IsFluid(Plan.Items.FindChecked(Output.Key)))
+                {
+                    Error = FString::Printf(TEXT("Provide a destination for the liquid byproduct %s using export."),
+                                           *UFGItemDescriptor::GetItemName(Plan.Items.FindChecked(Output.Key)).ToString());
+                    return false;
+                }
+                else
+                    Line.Stock.Add(Output.Key, Output.Value);
+            }
+        }
+        for (const auto& Supply : Request.Supplies)
+        {
+            FString Item;
+            if (!Resolve(ItemAliases, Supply.Key, TEXT("Supplied item"), TEXT("Desc_"), Item, Error))
+                return false;
+            if (!Plan.Imports.Contains(Item) || Plan.Supplies.Contains(Item))
+            {
+                Error = FString::Printf(TEXT("The supplied material %s must be imported and specified once."), *Supply.Key);
+                return false;
+            }
+            Plan.Supplies.Add(Item, Supply.Value);
+        }
+    }
+    else if (!SolveProduction(Recipes, RawResources, Resolved, Orders, Plan.Imports, Plan.Exports, Error))
         return false;
 
     if (Request.bBurnResidualFuel)
@@ -671,9 +773,6 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         FuelGeneratorCount = FMath::Max(1, FuelGeneratorCount);
     }
 
-    TArray<FString> TargetIds;
-    Resolved.Targets.GetKeys(TargetIds);
-    TargetIds.Sort();
     for (const FString& Id : TargetIds)
         Plan.RequestedProducts.Add(Id);
     TArray<FString> Labels;
@@ -686,6 +785,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     }
     Plan.ProductLabel = FString::Join(Labels, TEXT(" - ")) + TEXT(" per min");
 
+    Plan.BeltTier = BeltTier;
     Plan.BeltCapacity = BeltItemsPerMinute(BeltTier);
     Plan.PipeCapacity = PipeTier == 2 ? 600.0 : 300.0;
     Plan.bNoValves = Request.bNoValves;
@@ -740,6 +840,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             Row.ClockPercent = Clock * 100;
             FProductionRow& Flow = Plan.Rows.AddDefaulted_GetRef();
             Flow.Recipe = Classes[Order.RecipeIndex];
+            Flow.Line = Order.Line;
             Row.bFixedFloor = Resolved.Floors.Contains(Recipe.Id);
             Flow.Inputs = Recipe.Inputs;
             Flow.Outputs = Recipe.Outputs;
@@ -762,6 +863,13 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     return true;
 }
 
+FIntVector SupermarketSplitCounts(int32 Lines)
+{
+    if (Lines % 3 == 0)
+        return FIntVector(Lines / 3);
+    return FIntVector(Lines / 2, Lines - Lines / 2, 0);
+}
+
 FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan& Plan)
 {
     int32 Machines = 0;
@@ -781,6 +889,56 @@ FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan
         }
         return FString::Join(Lines, TEXT(", "));
     };
+    if (Plan.Storage)
+    {
+        TArray<double> Refill;
+        Refill.Init(1.0, Plan.SupermarketLines.Num());
+        TMap<FString, double> Offered = Plan.Imports;
+        for (const auto& Supply : Plan.Supplies)
+            Offered.Add(Supply.Key, Supply.Value);
+        for (const auto& Supply : Offered)
+        {
+            TArray<int32> Consumers;
+            for (int32 Index = 0; Index < Plan.SupermarketLines.Num(); ++Index)
+                if (Plan.SupermarketLines[Index].Imports.Contains(Supply.Key))
+                    Consumers.Add(Index);
+            const auto Allocate = [&](auto&& Self, TConstArrayView<int32> Lines, double Rate) -> void
+            {
+                if (Lines.Num() == 1)
+                {
+                    const int32 Index = Lines[0];
+                    const double Need = Plan.SupermarketLines[Index].Imports.FindChecked(Supply.Key);
+                    Refill[Index] = FMath::Min(Refill[Index], Rate / Need);
+                    return;
+                }
+                const FIntVector Counts = SupermarketSplitCounts(Lines.Num());
+                const double Share = Rate / (Counts.Z > 0 ? 3 : 2);
+                int32 Offset = 0;
+                for (const int32 Count : {Counts.X, Counts.Y, Counts.Z})
+                {
+                    if (Count > 0)
+                        Self(Self, Lines.Slice(Offset, Count), Share);
+                    Offset += Count;
+                }
+            };
+            Allocate(Allocate, Consumers, Supply.Value);
+        }
+        TArray<FString> Lines;
+        for (int32 Index = 0; Index < Plan.SupermarketLines.Num(); ++Index)
+        {
+            const auto& Line = Plan.SupermarketLines[Index];
+            const auto Item = Plan.Items.FindChecked(Line.Product);
+            Lines.Add(FString::Printf(TEXT("%s %.2f / %.2f items/min"),
+                *UFGItemDescriptor::GetItemName(Item).ToString(), Refill[Index] * Line.TargetRate, Line.TargetRate));
+        }
+        FString Summary = FString::Printf(TEXT("%d machines, estimated machine peak %.0f MW\nFull-load inputs: %s\n"
+                                               "Planned supply: %s\nRefill estimate with all branches open: %s"),
+                                           Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Offered),
+                                           *FString::Join(Lines, TEXT(", ")));
+        if (!Plan.Exports.IsEmpty())
+            Summary += TEXT("\nByproduct exports: ") + DescribeRates(Plan.Exports);
+        return Summary;
+    }
     FString Summary = FString::Printf(TEXT("%d machines, estimated machine peak %.0f MW\nInputs: %s\nOutputs: %s"),
                                      Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Plan.Exports));
     if (Plan.ResidueToBurn > 0)

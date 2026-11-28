@@ -309,7 +309,7 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
                 Best = &Candidate;
 
         const auto& Measurement = Best->Measurement;
-        const int32 FloorCount = Candidates[Best->Index].Floors.Num();
+        const int32 FloorCount = Measurement.FloorCount;
         TArray<FString> Costs;
         for (const auto& Entry : Measurement.MaterialCosts)
             Costs.Add(FString::Printf(TEXT("%s x%lld"), *UFGItemDescriptor::GetItemName(Entry.Key).ToString(), Entry.Value));
@@ -355,11 +355,11 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
                Candidates[Best->Index].Floors.Num(), Production->MaxHeightMeters.GetValue());
     }
 
-    if (FootprintLimit)
+    if (FootprintLimit || (Production && Production->Storage))
     {
         const auto Size = Best->Measurement.Size / 100.0;
         const FString Dimensions = FString::Printf(TEXT("Footprint %.2f x %.2f m, height %.2f m, %d floors"),
-            Size.X, Size.Y, Size.Z, Candidates[Best->Index].Floors.Num());
+            Size.X, Size.Y, Size.Z, Best->Measurement.FloorCount);
         if (!MaterialSummary.IsEmpty())
             MaterialSummary += TEXT("\n");
         MaterialSummary += Dimensions;
@@ -399,6 +399,8 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         }
     };
 
+    if (Production && Production->Storage && !PrepareSupermarket(OutError))
+        return false;
     if (!Production && !PlanBiomassSupply(Command, Rows, OutError))
         return false;
     if ((!Production || Production->InternalFuelRate > 0.0) && !PlanGeneratorPipes(Command, Rows, OutError))
@@ -421,6 +423,9 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         Lightweight->SetWithCurrentPriority(0);
     }
     if (!BuildFloorPlatforms(!bNoFoundations, bSave, OutError) || !BuildExternalPower(OutError))
+        return false;
+    if (Production && Production->Storage &&
+        (!BuildSupermarketStorage(OutError) || (!bNoFoundations && !AddSupermarketFoundations(OutError))))
         return false;
     if (Production ? !BuildProductionLogistics(*Production, OutError) : !ConnectRows(Command, Rows, OutError))
         return false;
@@ -464,6 +469,13 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
                                FMath::Max(1, FMath::CeilToInt(Size.Y / FoundationSize)),
                                FMath::Max(1, FMath::CeilToInt((Bounds.Max.Z - OriginZ) / FoundationSize)));
     Measurement.Size = Size;
+    Measurement.FloorCount = Floors.Num();
+    if (Production && Production->Storage && !FootprintLimit && !Production->bMinimizeMaterials &&
+        !Production->MaxHeightMeters)
+    {
+        MaterialSummary = FString::Printf(TEXT("Supermarket: %d storage containers, %d floors, %.2f x %.2f x %.2f m"),
+            StorageSlots.Num(), Floors.Num(), Size.X / 100, Size.Y / 100, Size.Z / 100);
+    }
     for (const AFGBuildable* Buildable : BuildablesForBlueprint)
     {
         if (const auto* Belt = Cast<AFGBuildableConveyorBelt>(Buildable))
@@ -1111,7 +1123,7 @@ bool FBuildPlanGenerator::CanRunBeltViaAisle(const FVector& Start, const FVector
 
 bool FBuildPlanGenerator::SpawnBeltAndConnect(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To,
                                                  TOptional<double> BypassX, TOptional<double> FromAisleY,
-                                                 TOptional<double> ToAisleY, bool bShortApproach)
+                                                 TOptional<double> ToAisleY, bool bShortApproach, int32 BeltTier)
 {
     if (!From || !To || From->GetConnection() || To->GetConnection())
     {
@@ -1119,8 +1131,8 @@ bool FBuildPlanGenerator::SpawnBeltAndConnect(UFGFactoryConnectionComponent* Fro
         return false;
     }
 
-    const TSubclassOf<AFGBuildableConveyorBelt> BeltClass =
-        Cache->GetBuildableClass<AFGBuildableConveyorBelt>(EBuildable::Belt);
+    const auto BeltClass = BeltTier > 0 ? Cache->GetBeltClassForTier(BeltTier)
+                                        : Cache->GetBuildableClass<AFGBuildableConveyorBelt>(EBuildable::Belt);
     const FVector FromLoc = From->GetComponentLocation();
     const FVector ToLoc = To->GetComponentLocation();
     const FTransform BeltTransform(From->GetConnectorNormal().Rotation(), FromLoc);
@@ -1280,7 +1292,7 @@ bool FBuildPlanGenerator::BuildFloorPlatforms(bool bSpawnFoundations, bool bRepo
     TArray<int32> FloorNumbers;
     Floors.GetKeys(FloorNumbers);
     FloorNumbers.Sort();
-    GroundFloor = FloorNumbers[0];
+    GroundFloor = Production && Production->Storage ? SupermarketServiceFloor : FloorNumbers[0];
     for (int32 Index = 0; Index < FloorNumbers.Num(); ++Index)
     {
         const int32 FloorNumber = FloorNumbers[Index];
@@ -1307,7 +1319,7 @@ bool FBuildPlanGenerator::BuildFloorPlatforms(bool bSpawnFoundations, bool bRepo
             PlatformBounds += FVector2D(Tiles.Min.X * FoundationSize, Tiles.Min.Y * FoundationSize);
             PlatformBounds += FVector2D(Tiles.Max.X * FoundationSize, Tiles.Max.Y * FoundationSize);
         }
-        if (bSpawnFoundations && !SpawnFoundationGrid(Tiles, DeckZ, OutError))
+        if (bSpawnFoundations && FloorNumber != SupermarketServiceFloor && !SpawnFoundationGrid(Tiles, DeckZ, OutError))
             return false;
     }
     return true;

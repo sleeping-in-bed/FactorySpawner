@@ -128,6 +128,37 @@ In a single-player save, put a UTF-8 text file containing one full command in Fa
 
 The loopback API starts automatically when you load a single-player save. It uses port 8765 by default. Set -FactorySpawnerHttpPort=8766 to choose another port. Blueprint routes are removed when you leave the save. Send a JSON object with a command string to POST /blueprints. Poll GET /blueprints/status?id=... for the blueprint name, path, summaries or error. Preview jobs do not save a blueprint. See the PowerShell example in [the command reference](COMMANDS.zh-CN.md#文件命令与本机-http).
 
+## 超市蓝图
+
+超市蓝图把常用建材集中到一个取货区。玩家从底层集装箱取货，上层产线负责补货。哪种材料用掉了，就补哪种。箱子装满后，对应产线会随传送带回堵而逐步停产。
+
+### 底层取货，上层生产
+
+- 最底层专门放集装箱。默认使用工业级集装箱，也可以选择普通集装箱。箱子同向紧挨排列，取货侧留出通道。
+- 每个箱子只存一种成品，输入面和输出面各贴一块 2 × 2 米方形标牌，显示物品图标和名称。
+- 每个箱子由一条从上层下来的传送带升降机直接进料。生产机器、分流器、合流器和横向走带都放在上层。
+- 成品直接入箱。需要外送的剩余副产物可以单独配置出口，出口也设在上层。
+
+### 独立产线，共用原料入口
+
+每种成品都有从原料到成品的独立产线。即使两种成品都需要铁板，也各自生产所需的铁板。共享的外部原料通过二路、三路分流器尽量均分，避免供料不足时一条产线长期占走大部分原料。
+
+例如，三条产线共用每分钟 270 个铁矿，三条都在取料时，各自约分到每分钟 90 个。其中一条产线的箱子装满后，分流器会把可用原料继续送往仍有需求的支路。
+
+### 按实际供料补货
+
+机器按设定的成品产量配置，外部供料速度可以单独指定。即使工厂满载需要每分钟 1,000 个铁矿，也可以只接入每分钟 270 个，让有缺口的箱子慢慢补满。
+
+预览会列出满载原料需求、计划供料速度和各产线的预计补货速度。可用原版带速限制的入口会选用对应传送带，其余速率由外部供料控制。
+
+在 `plan` 或 `build` 命令中加 `supermarket`。下面的超市储备铁板、铁棒和螺丝，三条产线共享每分钟 270 个铁矿。
+
+~~~text
+/FactorySpawner build IronPlate=120, IronRod=60, IronScrew=240, supermarket, supply OreIron=270, beltTier 4
+~~~
+
+用 `storage standard` 改用普通集装箱。可搭配 `maxFootprint 100x100`、`portSide left` 和 `noFoundations`。更多选项见[中文命令手册](COMMANDS.zh-CN.md#超市蓝图)。
+
 ## Multi-floor Blueprints
 
 Add `floor=N` after a row's recipe and optional clock speed. Floors are numbered 1–8 and rows without a floor use floor 1.

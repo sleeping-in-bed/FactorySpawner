@@ -25,6 +25,9 @@ struct FProductionRecipe
 struct FProductionRequest
 {
     TMap<FString, double> Targets;
+    TMap<FString, double> Supplies;
+    TOptional<EBuildable> Storage;
+    bool bSupermarket = false;
     TSet<FString> Imports;
     TSet<FString> ExportByproducts;
     TMap<FString, FString> RecipeChoices;
@@ -50,17 +53,32 @@ struct FProductionOrder
     int32 RecipeIndex;
     double Potential;
     int32 Floor;
+    int32 Line = INDEX_NONE;
 };
 
 struct FProductionRow
 {
     TSubclassOf<UFGRecipe> Recipe;
+    int32 Line = INDEX_NONE;
     TArray<FProductionAmount> Inputs;
     TArray<FProductionAmount> Outputs;
 };
 
+struct FSupermarketLine
+{
+    FString Product;
+    double TargetRate;
+    TMap<FString, double> Imports;
+    TMap<FString, double> Stock;
+    TMap<FString, double> Exports;
+};
+
 struct FProductionPlan
 {
+    TOptional<EBuildable> Storage;
+    TArray<FSupermarketLine> SupermarketLines;
+    TMap<FString, double> Supplies;
+    int32 BeltTier = 1;
     TArray<FProductionRow> Rows;
     FString ProductLabel;
     TMap<FString, TSubclassOf<UFGItemDescriptor>> Items;
@@ -79,6 +97,9 @@ struct FProductionPlan
     bool bMinimizeMaterials = false;
     bool bNoValves = false;
 };
+
+// Split into exact thirds/halves where possible, with nearly equal branch fan-out otherwise.
+FIntVector SupermarketSplitCounts(int32 Lines);
 
 bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FString& Error);
 bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FString>& RawResources,

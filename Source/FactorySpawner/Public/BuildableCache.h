@@ -33,6 +33,7 @@ class FACTORYSPAWNER_API UBuildableCache : public UObject
     template <typename T>
     TSubclassOf<T> GetBuildableClass(EBuildable Type);
 
+    TSubclassOf<class AFGBuildableConveyorBelt> GetBeltClassForTier(int32 Tier);
     void SetBeltClass(int32 Tier);
     void SetLiftClass(int32 Tier);
     void SetPipelineClass(int32 Tier);

@@ -37,6 +37,9 @@ enum class EBuildable : uint8
     PipeValve,
     SmartSplitter,
     PortSign,
+    StorageSign,
+    StorageStandard,
+    StorageIndustrial,
 
     // Transport
     Belt,

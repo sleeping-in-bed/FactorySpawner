@@ -82,6 +82,9 @@ FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, c
     FMaterialRates Inputs;
     FMaterialRates Outputs;
     FMaterialRates Byproducts;
+    FMaterialRates Stock;
+    FMaterialRates Supply;
+    const bool bSupermarket = Production && Production->Storage.IsSet();
     double EstimatedPower = Production ? Production->PeakPowerMW : 0.0;
     double RatedGeneration = 0.0;
     int32 UnspecifiedMachines = 0;
@@ -92,6 +95,15 @@ FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, c
     {
         for (const auto& Material : Production->Imports)
             Inputs.Add(Production->Items.FindChecked(Material.Key), Material.Value);
+        if (bSupermarket)
+        {
+            Supply = Inputs;
+            for (const auto& Material : Production->Supplies)
+                Supply.Add(Production->Items.FindChecked(Material.Key), Material.Value);
+            for (const auto& Line : Production->SupermarketLines)
+                for (const auto& Material : Line.Stock)
+                    Stock.FindOrAdd(Production->Items.FindChecked(Material.Key)) += Material.Value;
+        }
         for (const auto& Material : Production->Exports)
         {
             const bool bPrimary = Production->RequestedProducts.Contains(Material.Key);
@@ -212,10 +224,21 @@ FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, c
     if (!Description.IsEmpty())
         Description += TEXT("\n\n");
     Description += Marker;
-    Description += (bChinese ? TEXT("\n外部输入 ") : TEXT("\nExternal inputs ")) + FormatMaterials(Inputs, bChinese);
-    Description += (bChinese ? TEXT("\n对外输出 ") : TEXT("\nExternal outputs ")) + FormatMaterials(Outputs, bChinese);
-    if (!Byproducts.IsEmpty())
-        Description += (bChinese ? TEXT("\n副产物 ") : TEXT("\nByproducts ")) + FormatMaterials(Byproducts, bChinese);
+    if (bSupermarket)
+    {
+        Description += (bChinese ? TEXT("\n满载原料需求 ") : TEXT("\nFull-load inputs ")) + FormatMaterials(Inputs, bChinese);
+        Description += (bChinese ? TEXT("\n计划供料 ") : TEXT("\nPlanned supply ")) + FormatMaterials(Supply, bChinese);
+        Description += (bChinese ? TEXT("\n底层入库（满载） ") : TEXT("\nWarehouse stock (full-load) ")) + FormatMaterials(Stock, bChinese);
+        if (!Byproducts.IsEmpty())
+            Description += (bChinese ? TEXT("\n外送副产物 ") : TEXT("\nByproduct exports ")) + FormatMaterials(Byproducts, bChinese);
+    }
+    else
+    {
+        Description += (bChinese ? TEXT("\n外部输入 ") : TEXT("\nExternal inputs ")) + FormatMaterials(Inputs, bChinese);
+        Description += (bChinese ? TEXT("\n对外输出 ") : TEXT("\nExternal outputs ")) + FormatMaterials(Outputs, bChinese);
+        if (!Byproducts.IsEmpty())
+            Description += (bChinese ? TEXT("\n副产物 ") : TEXT("\nByproducts ")) + FormatMaterials(Byproducts, bChinese);
+    }
     if (!AlternateRecipes.IsEmpty())
     {
         auto Names = AlternateRecipes.Array();

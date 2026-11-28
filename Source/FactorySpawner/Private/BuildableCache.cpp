@@ -65,6 +65,12 @@ namespace
                                     "Build_ConveyorAttachmentSplitterSmart.Build_ConveyorAttachmentSplitterSmart_C"},
         {EBuildable::PortSign, "/Game/FactoryGame/Buildable/Factory/SignDigital/"
                                "Build_StandaloneWidgetSign_SmallWide.Build_StandaloneWidgetSign_SmallWide_C"},
+        {EBuildable::StorageSign, "/Game/FactoryGame/Buildable/Factory/SignDigital/"
+                                  "Build_StandaloneWidgetSign_Square.Build_StandaloneWidgetSign_Square_C"},
+        {EBuildable::StorageStandard, "/Game/FactoryGame/Buildable/Factory/StorageContainerMk1/"
+                                      "Build_StorageContainerMk1.Build_StorageContainerMk1_C"},
+        {EBuildable::StorageIndustrial, "/Game/FactoryGame/Buildable/Factory/StorageContainerMk2/"
+                                        "Build_StorageContainerMk2.Build_StorageContainerMk2_C"},
         {EBuildable::OilRefinery,
          "/Game/FactoryGame/Buildable/Factory/OilRefinery/Build_OilRefinery.Build_OilRefinery_C"},
         {EBuildable::Blender, "/Game/FactoryGame/Buildable/Factory/Blender/Build_Blender.Build_Blender_C"},
@@ -106,13 +112,17 @@ template <typename T> TSubclassOf<T> UBuildableCache::GetBuildableClass(EBuildab
     return LoadedClass;
 }
 
-void UBuildableCache::SetBeltClass(int32 Tier)
+TSubclassOf<AFGBuildableConveyorBelt> UBuildableCache::GetBeltClassForTier(int32 Tier)
 {
-    FString Path = FString::Printf(
+    const FString Path = FString::Printf(
         TEXT("/Game/FactoryGame/Buildable/Factory/ConveyorBeltMk%d/Build_ConveyorBeltMk%d.Build_ConveyorBeltMk%d_C"),
         Tier, Tier, Tier);
-    TSubclassOf<AFGBuildableConveyorBelt> LoadedClass = LoadClassSoft<AFGBuildableConveyorBelt>(Path, EBuildable::Belt);
-    if (LoadedClass)
+    return LoadClassSoft<AFGBuildableConveyorBelt>(Path, EBuildable::Belt);
+}
+
+void UBuildableCache::SetBeltClass(int32 Tier)
+{
+    if (const auto LoadedClass = GetBeltClassForTier(Tier))
         CachedClasses.Add(EBuildable::Belt, LoadedClass);
 }
 

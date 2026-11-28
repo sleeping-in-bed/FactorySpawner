@@ -211,7 +211,7 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
     if (Result.bPreview)
     {
         Reply(FString::Printf(TEXT("Blueprint name: %s"), *Command.BlueprintName), FLinearColor::Gray);
-        if (!Plan.bMinimizeMaterials && !Command.MaxFootprintMeters.IsSet())
+        if (!Plan.bMinimizeMaterials && !Command.MaxFootprintMeters && !Plan.Storage)
             return EExecutionStatus::COMPLETED;
     }
 

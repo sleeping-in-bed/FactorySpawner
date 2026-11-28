@@ -1,8 +1,9 @@
 # Factory Spawner 命令手册与物品对照
 
-适用版本为 Factory Spawner 2.10.6 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
+适用版本为 Factory Spawner 2.12.0 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
 
 - [按产量生成生产线](#按产量生成生产线)
+- [超市蓝图](#超市蓝图)
 - [按台数生成机器排](#按台数生成机器排)
 - [燃煤电厂示例](#燃煤电厂示例)
 - [物品对照表](#物品对照表)
@@ -98,6 +99,27 @@ Invoke-RestMethod -Uri "$api/blueprints/status?id=$($job.id)"
 /FactorySpawner plan IronPlate=60, IronRod=30, IronScrew=120, beltTier 1, noFoundations, minMaterials IronPlate
 /FactorySpawner build IronPlate=60, IronRod=30, IronScrew=120, beltTier 1, noFoundations, minMaterials IronPlate
 ~~~
+
+## 超市蓝图
+
+在 `plan` 或 `build` 中加入 `supermarket`，让固体成品由各自的独立产线送入底层集装箱。上层保留原料和电源接口，按需用 `export` 添加副产物出口。液体成品可以先桶装，再作为固体成品入箱。
+
+| 参数 | 作用 |
+| --- | --- |
+| `supermarket` | 使用底层仓储和独立产线布局。成品和未显式外送的固体副产物放入集装箱。 |
+| `storage standard` / `storage industrial` | 选择普通或工业级集装箱。省略时用工业级。 |
+| `supply OreIron=270` | 为原本需要外接的铁矿设定每分钟 270 个的计划供料量。加工半成品需要先用 `import` 声明外接。可重复填写其他原料。 |
+| `export HeavyOilResidue` | 为剩余重油残渣保留外送管口。未在厂内用完的流体副产物需要指定外送。 |
+
+~~~text
+/FactorySpawner plan IronPlate=120, IronRod=60, IronScrew=240, supermarket, supply OreIron=270, beltTier 4
+/FactorySpawner build IronPlate=120, IronRod=60, IronScrew=240, supermarket, supply OreIron=270, beltTier 4
+/FactorySpawner build Plastic=20, supermarket, storage standard, export HeavyOilResidue
+~~~
+
+供料速度用于规划入口和估算补货。固体入口能用选定等级以下的原版带速准确限流时会用对应带速，其他速率由外部供料决定。成品箱回堵时，固体分流器会继续向尚有需求的产线送料。预览用初始分流比例估算，实际补货还取决于机器各原料是否充足。
+
+超市可保留地基与屋顶，也支持 `noFoundations`、`noSigns`、`portSide` 和 `maxFootprint`。燃油发电布局使用普通生产模式。
 
 ## 按台数生成机器排
 

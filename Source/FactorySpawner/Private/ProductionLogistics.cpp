@@ -611,6 +611,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         bool bExportOnly = false;
         bool bExternal = false;
         TArray<int32> Edges;
+        int32 Line = INDEX_NONE;
     };
     struct FEdge
     {
@@ -687,7 +688,8 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                     const auto& Products = Row.Recipe.GetDefaultObject()->GetProducts();
                     const bool bExportOnly = !bInput && Plan.ExportByproducts.Contains(Material) &&
                         Products[0].ItemClass != Item;
-                    (bInput ? Sinks : Sources).Add({Port, RowIndex, Amount.PerMinute, bExportOnly});
+                    auto& Endpoint = (bInput ? Sinks : Sources).Add_GetRef({Port, RowIndex, Amount.PerMinute, bExportOnly});
+                    Endpoint.Line = Row.Line;
                 }
                 return true;
             };
@@ -699,7 +701,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
             }
         }
 
-        const auto Terminals = [&](double Remaining, bool bImport)
+        const auto Terminals = [&](double Remaining, bool bImport, int32 Line = INDEX_NONE)
         {
             int32 Lane = 0;
             const double Capacity = bPipe ? Plan.PipeCapacity : Plan.BeltCapacity;
@@ -712,12 +714,70 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 const FFlowPort Port = SpawnFlowTerminal(bImport, Item, Rate, ++Lane);
                 if (!Port)
                     return false;
-                (bImport ? Sources : Sinks).Add({Port, INDEX_NONE, Rate, false, true});
+                auto& Endpoint = (bImport ? Sources : Sinks).Add_GetRef({Port, INDEX_NONE, Rate, false, true});
+                Endpoint.Line = Line;
                 Remaining -= Rate;
             }
             return true;
         };
-        if (!Terminals(Plan.Imports.FindRef(Material), true) || !Terminals(Plan.Exports.FindRef(Material), false))
+        if (Plan.Storage)
+        {
+            TArray<int32> Consumers;
+            for (int32 Index = 0; Index < Plan.SupermarketLines.Num(); ++Index)
+            {
+                const auto& Line = Plan.SupermarketLines[Index];
+                if (Line.Imports.Contains(Material))
+                    Consumers.Add(Index);
+                if (!Terminals(Line.Exports.FindRef(Material), false, Index))
+                {
+                    OutError = FString::Printf(TEXT("Cannot create a supermarket byproduct export for %s"), *ItemName);
+                    return false;
+                }
+            }
+            for (const auto& Slot : StorageSlots)
+                if (Slot.Material == Material)
+                {
+                    auto& Sink = Sinks.Add_GetRef({Slot.Intake, INDEX_NONE, Slot.Rate, false, true});
+                    Sink.Line = Slot.Line;
+                }
+            if (!Consumers.IsEmpty())
+            {
+                const double FullDemand = Plan.Imports.FindChecked(Material);
+                const double* SpecifiedSupply = Plan.Supplies.Find(Material);
+                const double Supply = SpecifiedSupply ? FMath::Min(*SpecifiedSupply, FullDemand) : FullDemand;
+                const double Capacity = bPipe ? Plan.PipeCapacity : Plan.BeltCapacity;
+                const int32 Lanes = FMath::Max(1, FMath::CeilToInt(Supply / Capacity));
+                const double LaneRate = SpecifiedSupply ? FMath::Min(*SpecifiedSupply / Lanes, Capacity)
+                                                        : Supply / Lanes;
+                int32 InletTier = 0;
+                if (!bPipe && SpecifiedSupply)
+                    for (int32 Tier = 1; Tier <= Plan.BeltTier; ++Tier)
+                        if (FMath::IsNearlyEqual(BeltItemsPerMinute(Tier), LaneRate, MinRate))
+                        {
+                            InletTier = Tier;
+                            break;
+                        }
+                for (int32 Lane = 0; Lane < Lanes; ++Lane)
+                {
+                    const FFlowPort Input = SpawnFlowTerminal(true, Item, LaneRate, Lane + 1);
+                    const auto Branches = Input ? SplitSupermarketInput(Input, Consumers.Num(), InletTier, Item)
+                                                : TArray<FFlowPort>();
+                    if (Branches.Num() != Consumers.Num())
+                    {
+                        OutError = FString::Printf(TEXT("Cannot distribute the supermarket supply of %s"), *ItemName);
+                        return false;
+                    }
+                    for (int32 Index = 0; Index < Consumers.Num(); ++Index)
+                    {
+                        const int32 Line = Consumers[Index];
+                        const double Demand = Plan.SupermarketLines[Line].Imports.FindChecked(Material);
+                        auto& Source = Sources.Add_GetRef({Branches[Index], INDEX_NONE, Demand / Lanes, false, true});
+                        Source.Line = Line;
+                    }
+                }
+            }
+        }
+        else if (!Terminals(Plan.Imports.FindRef(Material), true) || !Terminals(Plan.Exports.FindRef(Material), false))
         {
             OutError = FString::Printf(TEXT("Cannot create an external port for %s"), *ItemName);
             return false;
@@ -768,7 +828,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 if (Sink.Remaining <= MinRate)
                     break;
                 auto& Source = Sources[SourceIndex];
-                if (Source.Remaining <= MinRate || (!Sink.bExternal &&
+                if (Source.Line != Sink.Line || Source.Remaining <= MinRate || (!Sink.bExternal &&
                     (Source.bExportOnly || Source.Row == Sink.Row)))
                     continue;
                 const double Rate = FMath::Min(Sink.Remaining, Source.Remaining);
