@@ -118,6 +118,7 @@ class FBuildPlanGenerator
         TMap<int32, FFloorLayout> Floors;
         double EstimatedArea = 0;
         bool bBaseline = false;
+        bool bLocalFuel = false;
     };
 
     struct FBlueprintMeasurement
@@ -172,18 +173,19 @@ class FBuildPlanGenerator
         double Rate = 0.0;
         TArray<UFGPipeConnectionComponent*> Sections;
         UFGPipeConnectionComponent* InternalInlet = nullptr;
+        int32 Floor = 1;
     };
 
     bool PrepareRow(const FFactoryCommandToken& RowConfig, int32 RowIndex, FPreparedRow& Row, FString& OutError);
-    bool PlanProductionLayout(const FFactoryCommand& Command, TArray<FPreparedRow>& Rows,
-                              TArray<FLayoutCandidate>& Candidates, FString& OutError);
+    bool PlanLayout(FFactoryCommand& Command, FProductionPlan* Plan, TArray<FPreparedRow>& Rows,
+                    TArray<FLayoutCandidate>& Candidates, FString& OutError);
     bool GenerateMeasuredBlueprint(const FFactoryCommand& Command, TArray<FLayoutCandidate>& Candidates,
                                    bool bSave, FString& OutError);
     bool GenerateBlueprint(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, bool bSave,
                            FBlueprintMeasurement& Measurement, FString& OutError,
                            const FBlueprintMeasurement* Expected = nullptr);
-    bool PlanBiomassSupply(const FFactoryCommand& Command, FString& OutError);
-    bool PlanGeneratorPipes(const FFactoryCommand& Command, FString& OutError);
+    bool PlanBiomassSupply(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, FString& OutError);
+    bool PlanGeneratorPipes(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, FString& OutError);
     bool BuildGeneratorPipes(FString& OutError);
     bool ConnectCoalInlet(UFGFactoryConnectionComponent* Input, int32 Floor, int32 GeneratorCount, FString& OutError);
     bool ProcessRow(const FFactoryCommandToken& RowConfig, const FPreparedRow& Row, int64 BiomassOffset,
@@ -291,6 +293,9 @@ class FBuildPlanGenerator
     TArray<FBox> InteriorLiftClearances;
     int32 LogisticsJunction = 0;
     int32 PipeShaftCount = 0;
+    TOptional<FVector2D> FootprintLimit;
+    TArray<FBox> PipeShaftClearances;
+    TArray<FBox> PipeJunctionClearances;
     bool bCompact = false;
     bool bNoFoundations = false;
     bool bRowTurned = false;

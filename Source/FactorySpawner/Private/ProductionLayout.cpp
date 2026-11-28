@@ -43,8 +43,8 @@ namespace
     };
 }
 
-bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, TArray<FPreparedRow>& Rows,
-                                               TArray<FLayoutCandidate>& Candidates, FString& OutError)
+bool FBuildPlanGenerator::PlanLayout(FFactoryCommand& Command, FProductionPlan* Plan, TArray<FPreparedRow>& Rows,
+                                     TArray<FLayoutCandidate>& Candidates, FString& OutError)
 {
     TMap<EBuildable, FBox> MachineBounds;
     TMap<EBuildable, double> MachineMeshTops;
@@ -82,7 +82,7 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
             }
             MachineBounds.Add(Type, Bounds);
         }
-        if (Production->Rows[Index].bFixedFloor)
+        if (Command.Rows[Index].bFixedFloor)
             ExplicitFloors.Add(Rows[Index].Floor);
         else if (MachineBounds.FindChecked(Type).Max.Z > TallMachineHeight)
             EquipmentStages.Add(Rows[Index].Floor);
@@ -97,12 +97,69 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
             ++EquipmentFloor;
     }
 
-    const bool bVertical = Production->MaxHeightMeters.IsSet();
+    const bool bVertical = Production && Production->MaxHeightMeters.IsSet();
     const double Thickness = Command.bNoFoundations ? 0.0 : FoundationThickness;
     const double SideMargin = bCompact ? 90.0 : RowSideMargin;
     // Keep foundation decks on the normal vertical grid. Bare equipment can use smaller height increments.
     const double VerticalGrid = bCompact && Command.bNoFoundations ? CompactDeckHeightStep : DeckHeightStep;
     const double Grid = bCompact && Command.bNoFoundations ? 100.0 : FoundationSize;
+    for (int32 Index = 0; Index < Rows.Num(); ++Index)
+    {
+        auto& Row = Rows[Index];
+        Row.MachinePitch = Row.Machine->Width * 100.0;
+        if (!bCompact)
+            continue;
+        const FBox& Bounds = MachineBounds.FindChecked(Command.Rows[Index].MachineType);
+        Row.MachinePitch = 2 * FMath::Max(FMath::Abs(Bounds.Min.X), FMath::Abs(Bounds.Max.X)) + CompactMachineGap;
+        for (const auto* Ports : {Row.Input, Row.Output})
+            for (const auto* Connectors : {&Ports->Belt, &Ports->Pipe})
+                for (const auto& Connector : *Connectors)
+                    Row.MachinePitch = FMath::Max(Row.MachinePitch, 2 * FMath::Abs(Connector.LocationX) * 100.0 + 140.0);
+    }
+    const FString FuelId = TEXT("Desc_LiquidFuel_C");
+    const auto FuelOutput = [&](const FProductionRow& Flow)
+    {
+        const auto* Output = Flow.Outputs.FindByPredicate([&](const auto& Rate) { return Rate.Item == FuelId; });
+        return Output ? Output->PerMinute : 0.0;
+    };
+    const bool bCanPairFuel = FootprintLimit && Plan && Plan->InternalFuelRate > 0 &&
+        ExplicitFloors.IsEmpty() && Plan->Rows.ContainsByPredicate([&](const auto& Flow) { return FuelOutput(Flow) > 0; }) &&
+        !Plan->Rows.ContainsByPredicate([&](const auto& Flow) { return Flow.Recipe && FuelOutput(Flow) == 0; });
+
+    if (FootprintLimit)
+    {
+        TArray<FFactoryCommandToken> SplitCommands;
+        TArray<FPreparedRow> SplitRows;
+        TArray<FProductionRow> SplitFlow;
+        const double TargetWidth = FMath::Max(0.0, (FootprintLimit->X - 1600.0) * 0.53);
+        for (int32 Index = 0; Index < Rows.Num(); ++Index)
+        {
+            const auto& Row = Rows[Index];
+            const auto& Token = Command.Rows[Index];
+            int32 RowLimit = FMath::Max(1, FMath::FloorToInt((TargetWidth - 2 * SideMargin) / Row.MachinePitch));
+            if (bCanPairFuel)
+                RowLimit = FMath::Min(RowLimit, 2);
+            for (int32 Remaining = Token.Count; Remaining > 0;)
+            {
+                const int32 Count = FMath::Min(RowLimit, Remaining);
+                auto& Part = SplitCommands.Add_GetRef(Token);
+                Part.Count = Count;
+                SplitRows.Add(Row);
+                if (Plan)
+                {
+                    auto& Flow = SplitFlow.Add_GetRef(Plan->Rows[Index]);
+                    for (auto* Rates : {&Flow.Inputs, &Flow.Outputs})
+                        for (auto& Rate : *Rates)
+                            Rate.PerMinute *= double(Count) / Token.Count;
+                }
+                Remaining -= Count;
+            }
+        }
+        Command.Rows = MoveTemp(SplitCommands);
+        Rows = MoveTemp(SplitRows);
+        if (Plan)
+            Plan->Rows = MoveTemp(SplitFlow);
+    }
     TArray<FRowFootprint> Geometry;
     TArray<double> Heights;
     TArray<int32> BaseFloors;
@@ -111,7 +168,7 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
         auto& Row = Rows[Index];
         const FBox& Bounds = MachineBounds.FindChecked(Command.Rows[Index].MachineType);
         const double Height = Bounds.Max.Z;
-        if (EquipmentFloor != INDEX_NONE && !Production->Rows[Index].bFixedFloor)
+        if (EquipmentFloor != INDEX_NONE && !Command.Rows[Index].bFixedFloor)
         {
             if (Height > TallMachineHeight)
                 Row.Floor = EquipmentFloor;
@@ -125,22 +182,17 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
             ? FMath::Max3(Row.Machine->Length * 50.0, FMath::Abs(Bounds.Min.Y), FMath::Abs(Bounds.Max.Y))
             : Row.Machine->Length * 50.0;
         double Top = Height;
-        double PortWidth = 0;
         for (const FMachineConnections* Ports : {Row.Input, Row.Output})
         {
             for (const FConnector& Connector : Ports->Belt)
             {
                 Top = FMath::Max(Top, 100.0 + Connector.LocationY * 100.0);
-                PortWidth = FMath::Max(PortWidth, 2 * FMath::Abs(Connector.LocationX) * 100.0 + 140.0);
             }
             for (const FConnector& Connector : Ports->Pipe)
             {
                 Top = FMath::Max(Top, 175.0 + Connector.LocationY * 100.0);
-                PortWidth = FMath::Max(PortWidth, 2 * FMath::Abs(Connector.LocationX) * 100.0 + 140.0);
             }
         }
-        const double Width = 2 * FMath::Max(FMath::Abs(Bounds.Min.X), FMath::Abs(Bounds.Max.X));
-        Row.MachinePitch = bCompact ? FMath::Max(Width + CompactMachineGap, PortWidth) : Row.Machine->Width * 100.0;
         const bool bUsesPipes = Row.Input->Pipe.Num() || Row.Output->Pipe.Num();
         const double Clearance = bCompact ? (bUsesPipes ? 150.0 : CompactSolidAisleMargin) : AisleMargin;
         Geometry.Add({Index, Row.MachinePitch * Count + 2 * SideMargin,
@@ -150,7 +202,7 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
     }
 
     TArray<TPair<int32, int32>> MaterialLinks;
-    if (bCompact)
+    if (bCompact && Production && !FootprintLimit)
     {
         TMap<FString, int32> LastProducer;
         for (int32 Index = 0; Index < Production->Rows.Num(); ++Index)
@@ -164,6 +216,7 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
         }
     }
 
+    TOptional<FVector2D> DeckLimit;
     const auto Pack = [&](const TArray<int32>& Assignment, bool bAlternate, bool bKeepOrder,
                           TMap<int32, FFloorLayout>& Layout, TArray<FPreparedRow>& Placement,
                           double* OutHeight = nullptr)
@@ -171,6 +224,8 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
         TMap<int32, TArray<FRowFootprint>> FloorRows;
         for (int32 Index = 0; Index < Placement.Num(); ++Index)
         {
+            if (Assignment[Index] == INDEX_NONE)
+                continue;
             Placement[Index].Floor = Assignment[Index];
             FloorRows.FindOrAdd(Assignment[Index]).Add(Geometry[Index]);
             auto& Floor = Layout.FindOrAdd(Assignment[Index]);
@@ -216,8 +271,14 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
                 TopZ = FMath::Max(TopZ, Floor.DeckZ + Top);
             }
             const int32 MinWidth = FMath::CeilToInt(Widest / Grid);
-            const int32 MaxWidth = FMath::Max(MinWidth, FMath::CeilToInt(
+            int32 MaxWidth = FMath::Max(MinWidth, FMath::CeilToInt(
                 FMath::Min(SumWidths, 2.0 * FMath::Sqrt(TotalArea)) / Grid));
+            if (DeckLimit)
+            {
+                MaxWidth = FMath::Min(FMath::CeilToInt(SumWidths / Grid), FMath::FloorToInt(DeckLimit->X / Grid));
+                if (MinWidth > MaxWidth)
+                    return TNumericLimits<double>::Max();
+            }
             double BestCost = TNumericLimits<double>::Max();
             TArray<FRowBand> BestBands;
             // Sample widths on large floors to bound the search without spawning trial layouts.
@@ -252,7 +313,8 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
                 UsedLength = FMath::CeilToDouble(UsedLength / Grid);
                 const double Cost = UsedWidth * UsedLength +
                     (bCompact ? 0.15 : 1.0) * FMath::Square(UsedWidth - UsedLength);
-                if (Cost < BestCost)
+                const bool bFits = !DeckLimit || UsedLength * Grid <= DeckLimit->Y;
+                if (bFits && Cost < BestCost)
                 {
                     BestCost = Cost;
                     BestBands = MoveTemp(Bands);
@@ -261,6 +323,8 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
                     break;
             }
 
+            if (BestBands.IsEmpty())
+                return TNumericLimits<double>::Max();
             double Y = 0;
             for (int32 BandIndex = 0; BandIndex < BestBands.Num(); ++BandIndex)
             {
@@ -308,6 +372,113 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
                         : (Size.X + Corridor) * (Size.Y + Corridor) * Height;
     };
 
+    if (FootprintLimit)
+    {
+        const double HeightLimit = bVertical ? Production->MaxHeightMeters.GetValue() * 100.0
+                                             : TNumericLimits<double>::Max();
+        const auto TryPack = [&](const TArray<int32>& Assignment, FLayoutCandidate& Candidate)
+        {
+            Candidate.Rows = Rows;
+            Candidate.Floors.Reset();
+            double Height = 0;
+            Candidate.EstimatedArea = Pack(Assignment, true, false, Candidate.Floors, Candidate.Rows, &Height);
+            return Candidate.EstimatedArea < TNumericLimits<double>::Max() && Height <= HeightLimit;
+        };
+
+        TArray<int32> PairedFuelFloors;
+        if (bCanPairFuel)
+        {
+            // Match a deck's refinery output to its generator feed so fuel does not have to fill a tall riser first.
+            int32 GeneratorCount = 0;
+            TArray<int32> GeneratorRows;
+            for (int32 Index = 0; Index < Command.Rows.Num(); ++Index)
+                if (Command.Rows[Index].MachineType == EBuildable::FuelGenerator)
+                {
+                    GeneratorRows.Add(Index);
+                    GeneratorCount += Command.Rows[Index].Count;
+                }
+            const double FuelPerGenerator = Plan->InternalFuelRate / GeneratorCount;
+            int32 NextGenerator = 0;
+            int32 Floor = 0;
+            PairedFuelFloors.Init(INDEX_NONE, Rows.Num());
+            for (int32 Index = 0; Index < Rows.Num(); ++Index)
+            {
+                const double Output = FuelOutput(Plan->Rows[Index]);
+                if (Output <= 0)
+                    continue;
+                PairedFuelFloors[Index] = ++Floor;
+                double AssignedFuel = 0;
+                while (NextGenerator < GeneratorRows.Num() && AssignedFuel + 0.0001 < Output)
+                {
+                    const int32 Generator = GeneratorRows[NextGenerator++];
+                    PairedFuelFloors[Generator] = Floor;
+                    AssignedFuel += Command.Rows[Generator].Count * FuelPerGenerator;
+                }
+                if (!FMath::IsNearlyEqual(AssignedFuel, Output, 0.0001))
+                {
+                    PairedFuelFloors.Reset();
+                    break;
+                }
+            }
+            if (PairedFuelFloors.Contains(INDEX_NONE))
+                PairedFuelFloors.Reset();
+        }
+        TArray<int32> Order;
+        for (int32 Index = 0; Index < Rows.Num(); ++Index)
+            if (!Command.Rows[Index].bFixedFloor)
+                Order.Add(Index);
+        Order.StableSort([&](int32 A, int32 B) { return BaseFloors[A] < BaseFloors[B]; });
+
+        // Leave space for the exterior interface and piping/conveyor corridors. Test the routed envelope as well.
+        for (const double MarginX : {1000.0, 1600.0, 2400.0, 3200.0, 4000.0})
+        {
+            for (const double MarginY : {200.0, 1000.0})
+            {
+                DeckLimit = FVector2D(FootprintLimit->X - MarginX, FootprintLimit->Y - MarginY);
+                TArray<int32> Assignment;
+                Assignment.Init(INDEX_NONE, Rows.Num());
+                for (int32 Index = 0; Index < Rows.Num(); ++Index)
+                    if (Command.Rows[Index].bFixedFloor)
+                        Assignment[Index] = BaseFloors[Index];
+
+                int32 Floor = 1;
+                while (ExplicitFloors.Contains(Floor))
+                    ++Floor;
+                FLayoutCandidate Candidate;
+                if (!PairedFuelFloors.IsEmpty() && TryPack(PairedFuelFloors, Candidate))
+                {
+                    Candidate.bLocalFuel = true;
+                    Candidates.Add(MoveTemp(Candidate));
+                    Candidate = {};
+                }
+                bool bPlaced = true;
+                for (const int32 Index : Order)
+                {
+                    Assignment[Index] = Floor;
+                    if (!TryPack(Assignment, Candidate))
+                    {
+                        do { ++Floor; } while (ExplicitFloors.Contains(Floor));
+                        Assignment[Index] = Floor;
+                        if (!TryPack(Assignment, Candidate))
+                        {
+                            bPlaced = false;
+                            break;
+                        }
+                    }
+                }
+                if (bPlaced && TryPack(Assignment, Candidate))
+                    Candidates.Add(MoveTemp(Candidate));
+            }
+        }
+        if (Candidates.IsEmpty())
+        {
+            OutError = FString::Printf(TEXT("Cannot pack the machine rows inside maxFootprint %.0fx%.0f m with room for logistics. Check the equipment size, explicit floors and maxHeight."),
+                                       FootprintLimit->X / 100.0, FootprintLimit->Y / 100.0);
+            return false;
+        }
+        return true;
+    }
+
     if (bVertical || Production->bMinimizeMaterials)
     {
         const double HeightLimit = bVertical ? Production->MaxHeightMeters.GetValue() * 100.0
@@ -342,7 +513,7 @@ bool FBuildPlanGenerator::PlanProductionLayout(const FFactoryCommand& Command, T
         };
         for (int32 Index = 0; Index < Rows.Num(); ++Index)
         {
-            if (!Production->Rows[Index].bFixedFloor)
+            if (!Command.Rows[Index].bFixedFloor)
             {
                 AutomaticRows.Add(Index);
                 TotalArea += Area(Index);

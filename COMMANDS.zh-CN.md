@@ -34,6 +34,7 @@
 | `minMaterials IronPlate` | 先比铁板用量，再比总件数和占地。可换成其他物品 ID 或当前游戏语言的物品名。 |
 | `vertical` | 尝试多个垂直布局，按接好物流之后的实际尺寸比较占地。 |
 | `maxHeight 1000` | 和 `vertical` 一起用，给蓝图总高度设定上限，单位为整数米。`vertical` 的默认上限是 120 米。 |
+| `maxFootprint 100x100` | 限制整张蓝图的宽×长，单位为米。机器、接口、地基、顶盖和接好的物流均计入尺寸。放不下会尝试拆排和加层。 |
 | `portSide left` / `portSide right` | 将对外进料、出料和电源接线点排在蓝图同一侧，默认右侧。输入和输出各自成组，中间是对外电线杆。 |
 | `noFoundations` | 省略楼层地基、接口平台和顶盖。带地基的蓝图在接口下铺设与底层相连的平台，并自动封顶。 |
 | `noSigns` | 省略接口标牌，保留输入、输出和电路。 |
@@ -66,6 +67,13 @@
 上面的塑料和橡胶联产每分钟需要 480 m³ 原油。重油残渣和燃料在蓝图内部消耗，跨层所需的增压泵已经接电。首次启动时先从外部给炼油设备和泵供电，等管道充液后再查看稳定产量和发电量。蓝图说明会同时显示发电机额定容量和按实际供油量估算的发电量。
 
 上面的 `burnFuel` 示例使用原版「燃料」配方，每分钟消耗 960 m³ 原油，内部燃烧 640 m³ 燃料，输出 480 个聚合树脂。32 台发电机的总额定发电为 8,000 MW。接好树脂出口并用外部电源启动精炼站和泵。
+
+尺寸限制可用于普通产线和内接发电。`plan` 会测量完整布局，再显示最终宽、长、高和楼层数。同一张蓝图的所有楼层必须落在同一个矩形内。带地基时按 8 米地基排布，接口平台也占用横向空间。可以搭配 `portSide`、`noFoundations`、`noSigns`、`noValves`、`minMaterials` 或 `vertical, maxHeight 240`。显式指定的楼层会保留，整个布局无法满足限制时生成失败。
+
+```text
+/FactorySpawner build IronPlateReinforced=100, compact, beltTier 4, maxFootprint 100x100
+/FactorySpawner build LiquidFuel=640, recipe LiquidFuel=LiquidFuel, burnFuel, compact, beltTier 4, maxFootprint 100x100
+```
 
 桶装涡轮燃油示例把精炼站和灌装机固定在第一层，缩短低流量燃油的充管时间。如果压缩煤或桶装涡轮燃油配方也尚未解锁，在命令里追加 `recipe CompactedCoal=Alternate_EnrichedCoal` 或 `recipe TurboFuel=PackagedTurboFuel`。
 

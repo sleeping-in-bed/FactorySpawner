@@ -264,6 +264,47 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
             }
         }
 
+        if (FootprintLimit && bCrossFloor)
+        {
+            // Use several positions along each side before growing the corridor outward.
+            TArray<FBox2D>* BestLane = nullptr;
+            double BestCost = TNumericLimits<double>::Max();
+            FVector2D BestPosition;
+            FBox2D BestSpan(ForceInit);
+            for (const bool bLeft : {true, false})
+            {
+                auto& Lanes = bLeft ? LeftConveyorLanes : RightConveyorLanes;
+                Lanes.SetNum(FMath::Max(Lanes.Num(), 3));
+                for (int32 Lane = 0; Lane < 3; ++Lane)
+                {
+                    const double Offset = 520.0 + Lane * 300.0;
+                    const double X = bLeft ? PlatformBounds.Min.X - Offset : PlatformBounds.Max.X + Offset;
+                    for (double Y = PlatformBounds.Min.Y + 280.0; Y + 380 <= PlatformBounds.Max.Y; Y += 580.0)
+                    {
+                        const FBox2D Span(FVector2D(Y - 130.0, FMath::Min(Start.Z, End.Z) - 130.0),
+                                          FVector2D(Y + 380.0, FMath::Max(Start.Z, End.Z) + 130.0));
+                        if (Lanes[Lane].ContainsByPredicate([&](const FBox2D& Used) { return Used.Intersect(Span); }))
+                            continue;
+                        const double Cost = FMath::Abs(Start.X - X) + FMath::Abs(End.X - X) +
+                                            FMath::Abs(StartY - Y) + FMath::Abs(EndY - Y) + Lane * 450.0;
+                        if (Cost < BestCost)
+                        {
+                            BestCost = Cost;
+                            BestPosition = FVector2D(X, Y);
+                            BestSpan = Span;
+                            BestLane = &Lanes[Lane];
+                        }
+                    }
+                }
+            }
+            if (BestLane)
+            {
+                BestLane->Add(BestSpan);
+                return ConnectRowConveyors(From.Belt, To.Belt, BestPosition.X, true,
+                                           From.AisleY, To.AisleY, BestPosition.Y);
+            }
+        }
+
         const double SideClearance = bCrossFloor ? 130.0 : 100.0;
         const double LowY = bCrossFloor ? ShaftY : FMath::Min(StartY, EndY);
         const double HighY = bCrossFloor ? ShaftY + ProductionLiftStagger : FMath::Max(StartY, EndY);
@@ -298,8 +339,36 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
     if (From.Floor == To.Floor)
         return ConnectPipeRoute(From.Pipe, To.Pipe, Item, Rate, HeadCeiling);
 
-    const double ShaftX = PlatformBounds.Min.X - 1300.0 - 450.0 * PipeShaftCount++;
-    const double ShaftY = (Start.Y + End.Y) / 2.0;
+    double ShaftX = PlatformBounds.Min.X - 1300.0;
+    double ShaftY = (Start.Y + End.Y) / 2.0;
+    if (FootprintLimit)
+    {
+        TOptional<FBox> Slot;
+        const double MinY = PlatformBounds.Min.Y;
+        // Reuse shaft positions for disjoint vertical spans. Reserve enough space for pumps and their power poles.
+        for (const double Offset : {1400.0, 1850.0, 2300.0})
+        {
+            const double X = PlatformBounds.Min.X - Offset;
+            for (double Y = MinY; Y <= MinY + FootprintLimit->Y - 2000.0; Y += 650.0)
+            {
+                const FBox Space(FVector(X - 160.0, Y - 140.0, FMath::Min(Start.Z, End.Z) - 150.0),
+                                 FVector(X + 160.0, Y + 450.0, FMath::Max(Start.Z, End.Z) + 150.0));
+                if (PipeShaftClearances.ContainsByPredicate([&](const FBox& Used) { return Used.Intersect(Space); }))
+                    continue;
+                ShaftX = X;
+                ShaftY = Y;
+                Slot = Space;
+                break;
+            }
+            if (Slot)
+                break;
+        }
+        if (!Slot)
+            return false;
+        PipeShaftClearances.Add(Slot.GetValue());
+    }
+    else
+        ShaftX -= 450.0 * PipeShaftCount++;
     const FRotator CrossRotation = FRotationMatrix::MakeFromXY(FVector::UpVector, FVector::ForwardVector).Rotator();
     const auto TakePort = [](TArray<UFGPipeConnectionComponent*>& Ports, const FVector& Facing)
     {
@@ -425,6 +494,36 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
             // Keep splitters and mergers beside their port instead of sending the trunk to the outer corridor.
             Position.X -= 250.0;
             Position.Y = Root.AisleY.Get(Position.Y) + 100.0 * ((LogisticsJunction++ % 3) - 1);
+        }
+        else if (FootprintLimit)
+        {
+            // Branches use the side corridors without extending the footprint past either end of the factory.
+            double BestCost = TNumericLimits<double>::Max();
+            FBox Best(ForceInit);
+            for (const double X : {PlatformBounds.Min.X - 450.0, PlatformBounds.Max.X + 400.0,
+                                   PlatformBounds.Min.X - 750.0, PlatformBounds.Max.X + 1000.0})
+            {
+                for (double Y = PlatformBounds.Min.Y + 220.0; Y + 220.0 <= PlatformBounds.Max.Y; Y += 400.0)
+                {
+                    const FBox Space(FVector(X - 145.0, Y - 145.0, Position.Z - 140.0),
+                                     FVector(X + 145.0, Y + 145.0, Position.Z + 140.0));
+                    if (PipeJunctionClearances.ContainsByPredicate([&](const FBox& Used) { return Used.Intersect(Space); }))
+                        continue;
+                    if (FMath::IsNearlyEqual(Position.Z, Floors.FindChecked(GroundFloor).DeckZ + 175.0, 175.0) &&
+                        ExternalPortBounds.Intersect(FBox2D(FVector2D(Space.Min), FVector2D(Space.Max))))
+                        continue;
+                    const double Cost = FMath::Abs(X - Position.X) + FMath::Abs(Y - Position.Y);
+                    if (Cost < BestCost)
+                    {
+                        BestCost = Cost;
+                        Best = Space;
+                    }
+                }
+            }
+            if (!Best.IsValid)
+                return {};
+            Position = Best.GetCenter();
+            PipeJunctionClearances.Add(Best);
         }
         else
         {
@@ -553,7 +652,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 const double Rate = FMath::Min(Remaining, Lane.Rate);
                 if (Rate <= MinRate)
                     break;
-                Sinks.Add({{nullptr, Lane.InternalInlet, GroundFloor}, INDEX_NONE, Rate});
+                Sinks.Add({{nullptr, Lane.InternalInlet, FootprintLimit ? Lane.Floor : GroundFloor}, INDEX_NONE, Rate});
                 Remaining -= Rate;
             }
             if (Remaining > MinRate || Sinks.IsEmpty())
@@ -603,9 +702,13 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         const auto Terminals = [&](double Remaining, bool bImport)
         {
             int32 Lane = 0;
+            const double Capacity = bPipe ? Plan.PipeCapacity : Plan.BeltCapacity;
+            // Split high-volume fluid demand evenly so one line does not have to run at its rated maximum.
+            const double LaneRate = FootprintLimit && bPipe && Remaining > Capacity
+                ? Remaining / FMath::CeilToInt(Remaining / Capacity) : Capacity;
             while (Remaining > MinRate)
             {
-                const double Rate = FMath::Min(Remaining, bPipe ? Plan.PipeCapacity : Plan.BeltCapacity);
+                const double Rate = FMath::Min(Remaining, LaneRate);
                 const FFlowPort Port = SpawnFlowTerminal(bImport, Item, Rate, ++Lane);
                 if (!Port)
                     return false;
@@ -629,10 +732,11 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
             if (!Sources[Index].bExternal)
                 ProducerRows.Add(Sources[Index].Row);
         }
-        const bool bLocalRouting = !bPipe && !Sinks.ContainsByPredicate([&](const FEndpoint& Sink)
+        const bool bLocalFuel = bInternalFuel && FootprintLimit.IsSet();
+        const bool bLocalRouting = bLocalFuel || (!bPipe && !Sinks.ContainsByPredicate([&](const FEndpoint& Sink)
         {
             return !Sink.bExternal && ProducerRows.Contains(Sink.Row);
-        });
+        }));
         TArray<FEdge> Edges;
         for (int32 SinkIndex = 0; SinkIndex < Sinks.Num(); ++SinkIndex)
         {
@@ -649,6 +753,13 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 {
                     if (Sources[A].bExternal != Sources[B].bExternal)
                         return !Sources[A].bExternal;
+                    if (bLocalFuel)
+                    {
+                        const bool AOnFloor = Sources[A].Port.Floor == Sink.Port.Floor;
+                        const bool BOnFloor = Sources[B].Port.Floor == Sink.Port.Floor;
+                        if (AOnFloor != BOnFloor)
+                            return AOnFloor;
+                    }
                     return Distance(Sources[A]) < Distance(Sources[B]);
                 });
             }
@@ -707,7 +818,8 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         }
         for (const FEdge& Edge : Edges)
         {
-            const bool bMeter = !Plan.bNoValves && bPipe && !bInternalFuel && Sources[Edge.Source].Edges.Num() > 1;
+            const bool bMeter = !Plan.bNoValves && bPipe && (!bInternalFuel || FootprintLimit) &&
+                                Sources[Edge.Source].Edges.Num() > 1;
             if (!ConnectFlow(Edge.From, Edge.To, Item, bMeter ? Edge.Rate : 0))
             {
                 UE_LOG(LogFactorySpawner, Warning, TEXT("Logistics link failed for %s: %s to %s, at %.2f/min"),

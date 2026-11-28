@@ -69,6 +69,21 @@ inline bool ParsePortSide(const TArray<FString>& Parts, TOptional<EPortSide>& Si
     return false;
 }
 
+inline bool ParseMaxFootprint(const TArray<FString>& Parts, TOptional<FIntPoint>& Limit, FString& Error)
+{
+    FString Width;
+    FString Length;
+    FIntPoint Size;
+    if (!Limit.IsSet() && Parts.Num() == 2 && Parts[1].ToLower().Split(TEXT("x"), &Width, &Length) &&
+        LexTryParseString(Size.X, *Width) && LexTryParseString(Size.Y, *Length) && Size.X > 0 && Size.Y > 0)
+    {
+        Limit = Size;
+        return true;
+    }
+    Error = TEXT("Specify maxFootprint once, as two positive whole numbers of metres, e.g. maxFootprint 100x100");
+    return false;
+}
+
 struct FFactoryCommandToken
 {
     int32 Count = 0;
@@ -76,6 +91,7 @@ struct FFactoryCommandToken
     TOptional<FString> Recipe;
     TOptional<float> ClockPercent; // percent value (e.g. 75.5)
     int32 Floor = 1;
+    bool bFixedFloor = false;
 };
 
 struct FFactoryCommand
@@ -85,6 +101,7 @@ struct FFactoryCommand
     TOptional<int32> BeltTier; // optional belt tier override (1-6 for Mk1-Mk6)
     TOptional<FString> GeneratorFuel;
     TOptional<EPortSide> PortSide;
+    TOptional<FIntPoint> MaxFootprintMeters;
     int32 FloorHeightMeters = 32;
     bool bCompact = false;
     bool bNoFoundations = false;

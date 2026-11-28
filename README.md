@@ -114,6 +114,7 @@ Targets and interfaces use units/min for solid items or m³/min for fluids. Name
 - `compact` makes `build` favor a smaller ground footprint. It compares different row layouts and floor groupings while accounting for deck height and routing distance. Each layout uses the same recipes and target rates.
 - `vertical` compares different floor assignments, builds and measures the most promising candidates, and chooses a small ground footprint with logistics included. `maxHeight 1000` caps the complete blueprint at 1,000 metres. The default cap is 120 metres. `floorHeight` still controls minimum spacing between decks.
 - `portSide left` or `portSide right` groups external material inputs, outputs, and power on a single side. The default is right. This also works with explicit machine rows.
+- `maxFootprint 100x100` limits the finished blueprint to a shared width × length in metres, including belts, pipes, foundations, and the port platform. Production plans and explicit machine rows may spread across extra decks. Explicit floor assignments are preserved. `plan` measures the routed layout when a footprint limit is present.
 - `noFoundations` omits floor decks, the external port platform, and the roof. With foundations enabled, the port platform joins the ground deck and the roof covers the top deck. Both count toward the blueprint construction cost.
 - Add `noSigns` to `build` to skip all port signs and their construction materials. Material ports, the power pole and all connections are still included.
 

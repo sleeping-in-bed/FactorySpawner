@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
 	"Version": 2,
-	"VersionName": "2.10.7",
+	"VersionName": "2.11.0",
 	"FriendlyName": "FactorySpawner",
 	"Description": "Spawn factories instantly by typing in what machines and recipes you want — everything auto-connects with belts and power.",
 	"Category": "Modding",

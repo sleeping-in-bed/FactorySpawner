@@ -62,6 +62,13 @@ bool FFactoryCommandParser::ParseCommand(const FString& Input, FFactoryCommand& 
         TArray<FString> Parts;
         Group.ParseIntoArrayWS(Parts);
 
+        if (Parts[0].Equals(TEXT("maxFootprint"), ESearchCase::IgnoreCase))
+        {
+            if (!ParseMaxFootprint(Parts, Command.MaxFootprintMeters, OutError))
+                return false;
+            continue;
+        }
+
         if (Parts[0].Equals(TEXT("portSide"), ESearchCase::IgnoreCase))
         {
             if (!ParsePortSide(Parts, Command.PortSide, OutError))
@@ -109,7 +116,8 @@ bool FFactoryCommandParser::ParseCommand(const FString& Input, FFactoryCommand& 
         }
 
         int32 Floor = 1;
-        if (Parts.Last().StartsWith(TEXT("floor="), ESearchCase::IgnoreCase))
+        const bool bFixedFloor = Parts.Last().StartsWith(TEXT("floor="), ESearchCase::IgnoreCase);
+        if (bFixedFloor)
         {
             const FString FloorPart = Parts.Pop().RightChop(6);
             if (!LexTryParseString(Floor, *FloorPart) || Floor < 1 || Floor > 8)
@@ -143,6 +151,7 @@ bool FFactoryCommandParser::ParseCommand(const FString& Input, FFactoryCommand& 
 
         FFactoryCommandToken Token{Count};
         Token.Floor = Floor;
+        Token.bFixedFloor = bFixedFloor;
 
         // Part 2: machine type
 

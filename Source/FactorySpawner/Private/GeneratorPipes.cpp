@@ -48,7 +48,8 @@ bool FBuildPlanGenerator::ConnectCoalInlet(UFGFactoryConnectionComponent* Input,
     return true;
 }
 
-bool FBuildPlanGenerator::PlanGeneratorPipes(const FFactoryCommand& Command, FString& OutError)
+bool FBuildPlanGenerator::PlanGeneratorPipes(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows,
+                                            FString& OutError)
 {
     TArray<int32> Indices;
     bool bHasFuelGenerators = false;
@@ -95,12 +96,13 @@ bool FBuildPlanGenerator::PlanGeneratorPipes(const FFactoryCommand& Command, FSt
         return false;
     }
     const double Capacity = 60.0 * Pipe.GetDefaultObject()->GetFlowLimit();
-    Indices.StableSort([&](int32 A, int32 B) { return Command.Rows[A].Floor < Command.Rows[B].Floor; });
+    Indices.StableSort([&](int32 A, int32 B) { return Rows[A].Floor < Rows[B].Floor; });
     GeneratorRowLanes.SetNum(Command.Rows.Num());
     TMap<UClass*, int32> LastLaneByFluid;
     for (const int32 Index : Indices)
     {
         const auto& Row = Command.Rows[Index];
+        const int32 Floor = Rows[Index].Floor;
         const auto Class = Cache->GetBuildableClass<AFGBuildableGeneratorFuel>(Row.MachineType);
         if (!Class)
         {
@@ -123,8 +125,12 @@ bool FBuildPlanGenerator::PlanGeneratorPipes(const FFactoryCommand& Command, FSt
         int32 Lane = LastLane ? *LastLane : INDEX_NONE;
         for (int32 Machine = 0; Machine < Row.Count; ++Machine)
         {
-            if (Lane == INDEX_NONE || GeneratorPipeLanes[Lane].Rate + Rate > Capacity + KINDA_SMALL_NUMBER)
+            if (Lane == INDEX_NONE || GeneratorPipeLanes[Lane].Rate + Rate > Capacity + KINDA_SMALL_NUMBER ||
+                (FootprintLimit && GeneratorPipeLanes[Lane].Floor != Floor))
+            {
                 Lane = GeneratorPipeLanes.Add({Item});
+                GeneratorPipeLanes[Lane].Floor = Floor;
+            }
             GeneratorPipeLanes[Lane].Rate += Rate;
             GeneratorRowLanes[Index].Add(Lane);
         }
@@ -148,6 +154,7 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
         });
         return Ports.Pop();
     };
+    TMap<int32, int32> FloorLanes;
     for (int32 Index = 0; Index < GeneratorPipeLanes.Num(); ++Index)
     {
         auto& Lane = GeneratorPipeLanes[Index];
@@ -156,12 +163,17 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
             OutError = TEXT("A generator inlet has no pipe sections.");
             return false;
         }
-        Lane.Sections.StableSort([](const UFGPipeConnectionComponent& A, const UFGPipeConnectionComponent& B)
+        const int32 InletFloor = FootprintLimit ? Lane.Floor : GroundFloor;
+        const int32 LocalLane = FootprintLimit ? FloorLanes.FindOrAdd(InletFloor)++ : Index;
+        Lane.Sections.StableSort([&](const UFGPipeConnectionComponent& A, const UFGPipeConnectionComponent& B)
         {
-            return A.GetComponentLocation().Z < B.GetComponentLocation().Z;
+            const FVector Left = A.GetComponentLocation();
+            const FVector Right = B.GetComponentLocation();
+            return FootprintLimit ? Left.Y < Right.Y : Left.Z < Right.Z;
         });
-        const double ShaftX = PlatformBounds.Min.X - 1600.0 - 650.0 * Index;
-        const FVector Entry(ShaftX, PlatformBounds.Min.Y - 1150.0, GroundZ + 175.0);
+        const double ShaftX = PlatformBounds.Min.X - (FootprintLimit ? 1000.0 : 1600.0) - 650.0 * LocalLane;
+        const double InletZ = FootprintLimit ? Floors.FindChecked(InletFloor).DeckZ : GroundZ;
+        const FVector Entry(ShaftX, PlatformBounds.Min.Y - (FootprintLimit ? 500.0 : 1150.0), InletZ + 175.0);
         auto Ports = SpawnPipeCross(Entry);
         if (Ports.Num() != 4)
         {
@@ -176,17 +188,20 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
         else
         {
             const FFlowPort Terminal = SpawnFlowTerminal(true, Lane.Item, Lane.Rate, Index + 1);
-            if (!Terminal || !ConnectPipeRoute(Terminal.Pipe, Inlet, Lane.Item, 0.0, HeadCeiling))
+            if (!ConnectFlow(Terminal, {nullptr, Inlet, InletFloor}, Lane.Item, 0.0))
             {
                 OutError = FString::Printf(TEXT("Could not connect generator fluid inlet %d."), Index + 1);
                 return false;
             }
         }
+        double LastBranchY = Entry.Y;
         for (int32 SectionIndex = 0; SectionIndex < Lane.Sections.Num(); ++SectionIndex)
         {
             auto* Section = Lane.Sections[SectionIndex];
             const FVector Target = Section->GetComponentLocation();
-            const FVector Junction(ShaftX, Target.Y - 350.0 - 270.0 * Index, Target.Z);
+            const double BranchY = Target.Y - 350.0 - 270.0 * LocalLane;
+            const FVector Junction(ShaftX, FootprintLimit ? FMath::Max(BranchY, LastBranchY + 420.0) : BranchY, Target.Z);
+            LastBranchY = Junction.Y;
             const FVector Approach = Previous->GetComponentLocation() - Junction;
             const bool bVertical = FMath::Abs(Approach.Z) > FMath::Abs(Approach.Y) ||
                 (Lane.Sections.IsValidIndex(SectionIndex + 1) &&

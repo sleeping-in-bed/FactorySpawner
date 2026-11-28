@@ -92,6 +92,12 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
         FString Value;
         TArray<FString> Parts;
         Group.ParseIntoArrayWS(Parts);
+        if (!Parts.IsEmpty() && Parts[0].Equals(TEXT("maxFootprint"), ESearchCase::IgnoreCase))
+        {
+            if (!ParseMaxFootprint(Parts, Out.MaxFootprintMeters, Error))
+                return false;
+            continue;
+        }
         if (!Parts.IsEmpty() && Parts[0].Equals(TEXT("portSide"), ESearchCase::IgnoreCase))
         {
             if (!ParsePortSide(Parts, Out.PortSide, Error))
@@ -689,6 +695,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     Command.BeltTier = BeltTier;
     Command.bCompact = Request.bCompact;
     Command.PortSide = Request.PortSide;
+    Command.MaxFootprintMeters = Request.MaxFootprintMeters;
     Command.bNoFoundations = Request.bNoFoundations;
     Command.bNoSigns = Request.bNoSigns;
 
@@ -733,7 +740,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             Row.ClockPercent = Clock * 100;
             FProductionRow& Flow = Plan.Rows.AddDefaulted_GetRef();
             Flow.Recipe = Classes[Order.RecipeIndex];
-            Flow.bFixedFloor = Resolved.Floors.Contains(Recipe.Id);
+            Row.bFixedFloor = Resolved.Floors.Contains(Recipe.Id);
             Flow.Inputs = Recipe.Inputs;
             Flow.Outputs = Recipe.Outputs;
             for (auto* Rates : {&Flow.Inputs, &Flow.Outputs})
@@ -747,8 +754,9 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         Row.Count = FMath::Min(Remaining, 6);
         Row.MachineType = EBuildable::FuelGenerator;
         Row.Floor = 1;
-        // Put the generator branches at the same height so a full lower row cannot starve an upper row.
-        Plan.Rows.AddDefaulted_GetRef().bFixedFloor = true;
+        // A shared trunk is safe at the same height. Bounded layouts can allocate separate feeds to each floor.
+        Row.bFixedFloor = !Command.MaxFootprintMeters.IsSet();
+        Plan.Rows.AddDefaulted();
         Remaining -= Row.Count;
     }
     return true;

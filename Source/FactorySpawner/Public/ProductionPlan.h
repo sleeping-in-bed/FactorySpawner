@@ -31,6 +31,7 @@ struct FProductionRequest
     TMap<FString, int32> Floors;
     TOptional<int32> BeltTier;
     TOptional<EPortSide> PortSide;
+    TOptional<FIntPoint> MaxFootprintMeters;
     TOptional<int32> MaxHeightMeters;
     TOptional<FString> MinMaterialsItem; // An empty item selects minimum total construction cost.
     int32 FloorHeight = 0;
@@ -54,7 +55,6 @@ struct FProductionOrder
 struct FProductionRow
 {
     TSubclassOf<UFGRecipe> Recipe;
-    bool bFixedFloor = false;
     TArray<FProductionAmount> Inputs;
     TArray<FProductionAmount> Outputs;
 };
