@@ -105,6 +105,8 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
             Setting = &Out.bBurnFuel;
         else if (Group.Equals(TEXT("burnResidualFuel"), ESearchCase::IgnoreCase))
             Setting = &Out.bBurnResidualFuel;
+        else if (Group.Equals(TEXT("allowLockedRecipes"), ESearchCase::IgnoreCase))
+            Setting = &Out.bAllowLockedRecipes;
         if (Setting)
         {
             if (*Setting)
@@ -232,6 +234,8 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
         if (Recipe.Outputs.IsEmpty())
             continue;
         RecipeIds.Add(Recipe.Id, Index);
+        if (Recipe.bExplicitOnly)
+            continue;
         const FString& Product = Recipe.Outputs[0].Item;
         const int32* Prior = Defaults.Find(Product);
         if (!Prior || (Recipes[*Prior].bAlternate && !Recipe.bAlternate))
@@ -454,11 +458,30 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     for (const auto& Item : Manager->GetAllItemDescriptors())
         AddItem(Item);
 
-    auto Available = Manager->GetAllAvailableRecipes();
-    Available.Sort([](const auto& A, const auto& B) { return GetNameSafe(A.Get()) < GetNameSafe(B.Get()); });
+    const auto& Available = Manager->GetAllAvailableRecipes();
+    auto Candidates = Available;
+    TSet<TSubclassOf<UFGRecipe>> ExplicitOnly;
+    if (Request.bAllowLockedRecipes && !Request.RecipeChoices.IsEmpty())
+    {
+        TSet<FString> Selectors;
+        for (const auto& Choice : Request.RecipeChoices)
+            Selectors.Add(Normalize(Choice.Value, TEXT("Recipe_"), true));
+        for (const auto& Class : Manager->GetAllRecipes())
+        {
+            if (!Class || Available.Contains(Class))
+                continue;
+            if (Selectors.Contains(Normalize(Class->GetName(), TEXT("Recipe_"), true)) ||
+                Selectors.Contains(Normalize(Class.GetDefaultObject()->GetDisplayName().ToString(), TEXT(""), false)))
+            {
+                Candidates.AddUnique(Class);
+                ExplicitOnly.Add(Class);
+            }
+        }
+    }
+    Candidates.Sort([](const auto& A, const auto& B) { return GetNameSafe(A.Get()) < GetNameSafe(B.Get()); });
     TArray<FProductionRecipe> Recipes;
     TArray<TSubclassOf<UFGRecipe>> Classes;
-    for (const auto& Class : Available)
+    for (const auto& Class : Candidates)
     {
         if (!Class)
             continue;
@@ -481,6 +504,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         FProductionRecipe Entry{Class->GetName(), *Machine};
         Entry.bAlternate = Entry.Id.Contains(TEXT("Alternate")) || Entry.Id.Contains(TEXT("Residual")) ||
                            Entry.Id.Contains(TEXT("Recycled"));
+        Entry.bExplicitOnly = ExplicitOnly.Contains(Class);
         const auto CopyAmounts = [&](const TArray<FItemAmount>& Source, TArray<FProductionAmount>& Destination)
         {
             for (const FItemAmount& Amount : Source)

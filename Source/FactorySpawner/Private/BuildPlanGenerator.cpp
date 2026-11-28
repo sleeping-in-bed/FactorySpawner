@@ -939,6 +939,12 @@ AFGBuildable* FBuildPlanGenerator::SpawnMachine(const FVector& Location, EBuilda
         if (Man && Recipe)
         {
             Man->SetRecipe(Recipe);
+            if (Man->GetCurrentRecipe() != Recipe)
+            {
+                UE_LOG(LogFactorySpawner, Error, TEXT("%s rejected recipe %s"), *GetNameSafe(Man), *GetNameSafe(Recipe.Get()));
+                BuildablesForBlueprint.Add(Man);
+                return nullptr;
+            }
             if (Underclock.IsSet() && Production)
                 Man->SetPendingPotential(Underclock.GetValue() / 100.0f);
             else if (Underclock.IsSet() && RCO && Player)

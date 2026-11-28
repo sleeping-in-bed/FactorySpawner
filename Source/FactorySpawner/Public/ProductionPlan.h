@@ -19,6 +19,7 @@ struct FProductionRecipe
     TArray<FProductionAmount> Inputs;
     TArray<FProductionAmount> Outputs;
     bool bAlternate = false;
+    bool bExplicitOnly = false;
 };
 
 struct FProductionRequest
@@ -39,6 +40,7 @@ struct FProductionRequest
     bool bNoValves = false;
     bool bBurnFuel = false;
     bool bBurnResidualFuel = false;
+    bool bAllowLockedRecipes = false;
 };
 
 struct FProductionOrder

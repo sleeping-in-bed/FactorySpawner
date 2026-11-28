@@ -1,6 +1,6 @@
 # Factory Spawner 命令手册与物品对照
 
-适用版本为 Factory Spawner 2.10.5 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
+适用版本为 Factory Spawner 2.10.6 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
 
 - [按产量生成生产线](#按产量生成生产线)
 - [按台数生成机器排](#按台数生成机器排)
@@ -23,7 +23,8 @@
 | --- | --- |
 | `Rotor=10` | 让生产线每分钟输出 10 个转子。多个产物用逗号分隔。 |
 | `import IronScrew` | 从外部输入螺丝，省去生产线内的螺丝加工。 |
-| `recipe Rotor=Alternate_Rotor` | 指定转子使用钢制转子配方。左侧填物品 ID，右侧填配方 ID，该配方须已解锁。 |
+| `recipe Rotor=Alternate_Rotor` | 指定转子使用钢制转子配方。左侧填物品 ID，右侧填配方 ID。默认使用已解锁的配方。 |
+| `allowLockedRecipes` | 允许 `plan` 或 `build` 使用本条命令里以 `recipe` 明确指定的未解锁配方。其他配方仍从已解锁列表自动选择，配方解锁进度保留原样。 |
 | `export HeavyOilResidue` | 把重油残渣作为独立副产物输出，避免它参与这条产线的副产物回用。未被消耗的副产物也会自动安排出口。 |
 | `floor Rotor=2` | 把配方 ID 为 `Rotor` 的机器固定到第 2 层。可指定第 1 至 8 层。`floor` 按配方定位，选用替代配方时应填写对应配方 ID。 |
 | `floorHeight 32` | 指定相邻楼层的最小间距，范围 16–64 米。实际层距可以因设备高度和净空要求增大。 |
@@ -44,6 +45,7 @@
 /FactorySpawner build Plastic=20, export HeavyOilResidue
 /FactorySpawner build Plastic=255, Rubber=65, recipe Plastic=Plastic, recipe Rubber=Rubber, burnResidualFuel, compact, beltTier 3, minMaterials
 /FactorySpawner build LiquidFuel=640, recipe LiquidFuel=LiquidFuel, burnFuel, compact, noFoundations, beltTier 3, minMaterials
+/FactorySpawner build TurboFuel=9.375, import HeavyOilResidue, recipe LiquidTurboFuel=Alternate_TurboHeavyFuel, recipe FluidCanister=Alternate_SteelCanister, recipe SteelIngot=IngotSteel, allowLockedRecipes, floor Alternate_TurboHeavyFuel=1, floor PackagedTurboFuel=1, compact, beltTier 4, minMaterials
 /FactorySpawner build IronPlateReinforced=100, compact, noFoundations, noSigns
 /FactorySpawner build SpaceElevatorPart_12=10, vertical, maxHeight 1000, noFoundations
 ~~~
@@ -63,6 +65,8 @@
 上面的塑料和橡胶联产每分钟需要 480 m³ 原油。重油残渣和燃料在蓝图内部消耗，跨层所需的增压泵已经接电。首次启动时先从外部给炼油设备和泵供电，等管道充液后再查看稳定产量和发电量。蓝图说明会同时显示发电机额定容量和按实际供油量估算的发电量。
 
 上面的 `burnFuel` 示例使用原版「燃料」配方，每分钟消耗 960 m³ 原油，内部燃烧 640 m³ 燃料，输出 480 个聚合树脂。32 台发电机的总额定发电为 8,000 MW。接好树脂出口并用外部电源启动精炼站和泵。
+
+桶装涡轮燃油示例把精炼站和灌装机固定在第一层，缩短低流量燃油的充管时间。如果压缩煤或桶装涡轮燃油配方也尚未解锁，在命令里追加 `recipe CompactedCoal=Alternate_EnrichedCoal` 或 `recipe TurboFuel=PackagedTurboFuel`。
 
 ### 文件命令与本机 HTTP
 
