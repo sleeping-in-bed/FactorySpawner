@@ -37,6 +37,7 @@ struct FProductionRequest
     bool bNoFoundations = false;
     bool bNoSigns = false;
     bool bNoValves = false;
+    bool bBurnFuel = false;
     bool bBurnResidualFuel = false;
 };
 

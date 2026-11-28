@@ -1,6 +1,6 @@
 # Factory Spawner 命令手册与物品对照
 
-适用版本为 Factory Spawner 2.9.9 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
+适用版本为 Factory Spawner 2.10.5 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
 
 - [按产量生成生产线](#按产量生成生产线)
 - [按台数生成机器排](#按台数生成机器排)
@@ -36,12 +36,14 @@
 | `noFoundations` | 省略楼层地基和顶盖。带地基的蓝图自动封顶，顶盖计入建造材料与总高度。 |
 | `noSigns` | 省略接口标牌，保留输入、输出和电路。 |
 | `noValves` | 省略分流管路的限流阀，保留管路、接头和需要的增压泵。支路不再单独限流。 |
+| `burnFuel` | 将产线生成的普通燃料接入自动配置的燃油发电机。用 `LiquidFuel=640` 指定要生产并内用的燃料量，未消耗的其他副产物仍会安排出口。需要解锁燃油发电机。 |
 | `burnResidualFuel` | 把产线剩余的重油残渣用「残渣燃料油」制成燃料，自动接入足够数量的燃油发电机。需要解锁该配方和燃油发电机。 |
 
 ~~~
 /FactorySpawner build Rotor=10, recipe Rotor=Rotor, floor Rotor=2
 /FactorySpawner build Plastic=20, export HeavyOilResidue
 /FactorySpawner build Plastic=255, Rubber=65, recipe Plastic=Plastic, recipe Rubber=Rubber, burnResidualFuel, compact, beltTier 3, minMaterials
+/FactorySpawner build LiquidFuel=640, recipe LiquidFuel=LiquidFuel, burnFuel, compact, noFoundations, beltTier 3, minMaterials
 /FactorySpawner build IronPlateReinforced=100, compact, noFoundations, noSigns
 /FactorySpawner build SpaceElevatorPart_12=10, vertical, maxHeight 1000, noFoundations
 ~~~
@@ -59,6 +61,8 @@
 放下蓝图后连接外部原料、水或其他流体及电网，并为成品和副产物接好出口。
 
 上面的塑料和橡胶联产每分钟需要 480 m³ 原油。重油残渣和燃料在蓝图内部消耗，跨层所需的增压泵已经接电。首次启动时先从外部给炼油设备和泵供电，等管道充液后再查看稳定产量和发电量。蓝图说明会同时显示发电机额定容量和按实际供油量估算的发电量。
+
+上面的 `burnFuel` 示例使用原版「燃料」配方，每分钟消耗 960 m³ 原油，内部燃烧 640 m³ 燃料，输出 480 个聚合树脂。32 台发电机的总额定发电为 8,000 MW。接好树脂出口并用外部电源启动精炼站和泵。
 
 ### 文件命令与本机 HTTP
 

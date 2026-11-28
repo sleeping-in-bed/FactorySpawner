@@ -101,6 +101,8 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
             Setting = &Out.bNoSigns;
         else if (Group.Equals(TEXT("noValves"), ESearchCase::IgnoreCase))
             Setting = &Out.bNoValves;
+        else if (Group.Equals(TEXT("burnFuel"), ESearchCase::IgnoreCase))
+            Setting = &Out.bBurnFuel;
         else if (Group.Equals(TEXT("burnResidualFuel"), ESearchCase::IgnoreCase))
             Setting = &Out.bBurnResidualFuel;
         if (Setting)
@@ -202,6 +204,11 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
     if (!bVertical && Out.MaxHeightMeters.IsSet())
     {
         Error = TEXT("maxHeight requires vertical");
+        return false;
+    }
+    if (Out.bBurnFuel && Out.bBurnResidualFuel)
+    {
+        Error = TEXT("Choose either burnFuel or burnResidualFuel.");
         return false;
     }
     if (!Out.Targets.IsEmpty())
@@ -526,6 +533,12 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     if (!ResolveItems(Request.Imports, Resolved.Imports) ||
         !ResolveItems(Request.ExportByproducts, Resolved.ExportByproducts))
         return false;
+    const FString Fuel = TEXT("Desc_LiquidFuel_C");
+    if (Request.bBurnFuel && (Resolved.Imports.Contains(Fuel) || Resolved.ExportByproducts.Contains(Fuel)))
+    {
+        Error = TEXT("burnFuel requires fuel produced inside the blueprint. Remove its import or export.");
+        return false;
+    }
     for (const auto& Choice : Request.RecipeChoices)
     {
         FString Item;
@@ -547,11 +560,9 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     if (!SolveProduction(Recipes, RawResources, Resolved, Orders, Plan.Imports, Plan.Exports, Error))
         return false;
 
-    int32 FuelGeneratorCount = 0;
     if (Request.bBurnResidualFuel)
     {
         const FString Residue = TEXT("Desc_HeavyOilResidue_C");
-        const FString Fuel = TEXT("Desc_LiquidFuel_C");
         const FString ResidualFuel = TEXT("Recipe_ResidualFuel_C");
         for (const FString& Fluid : {Residue, Fuel})
         {
@@ -583,10 +594,28 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             Error = TEXT("Unlock the Residual Fuel recipe to use burnResidualFuel.");
             return false;
         }
+
+        const auto& Recipe = Recipes[Index];
+        const double Potential = Plan.ResidueToBurn / Recipe.Inputs[0].PerMinute;
+        const int32 Floor = Resolved.Floors.Contains(ResidualFuel) ? Resolved.Floors.FindChecked(ResidualFuel) : 1;
+        Orders.Add({Index, Potential, Floor});
+        Plan.Exports.Remove(Residue);
+        Plan.InternalFuelRate = Potential * Recipe.Outputs[0].PerMinute;
+    }
+
+    int32 FuelGeneratorCount = 0;
+    if (Request.bBurnFuel || Request.bBurnResidualFuel)
+    {
+        Plan.InternalFuelRate += Plan.Exports.FindRef(Fuel);
+        if (Plan.InternalFuelRate <= Epsilon)
+        {
+            Error = TEXT("burnFuel requires fuel output from the production line, e.g. build LiquidFuel=40, burnFuel.");
+            return false;
+        }
         if (!Available.ContainsByPredicate([](const auto& Class)
             { return GetNameSafe(Class.Get()) == TEXT("Recipe_GeneratorFuel_C"); }))
         {
-            Error = TEXT("Unlock the Fuel-Powered Generator to use burnResidualFuel.");
+            Error = TEXT("Unlock the Fuel-Powered Generator to burn fuel inside the blueprint.");
             return false;
         }
         const auto Generator = Cache->GetBuildableClass<AFGBuildableGeneratorFuel>(EBuildable::FuelGenerator);
@@ -598,12 +627,6 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             return false;
         }
 
-        const auto& Recipe = Recipes[Index];
-        const double Potential = Plan.ResidueToBurn / Recipe.Inputs[0].PerMinute;
-        const int32 Floor = Resolved.Floors.Contains(ResidualFuel) ? Resolved.Floors.FindChecked(ResidualFuel) : 1;
-        Orders.Add({Index, Potential, Floor});
-        Plan.Exports.Remove(Residue);
-        Plan.InternalFuelRate = Potential * Recipe.Outputs[0].PerMinute + Plan.Exports.FindRef(Fuel);
         Plan.Exports.Remove(Fuel);
         Plan.FuelLimitedPowerMW = Plan.InternalFuelRate * FuelEnergy / 60.0;
         FuelGeneratorCount = FMath::CeilToInt(Plan.FuelLimitedPowerMW / Power - Epsilon);
@@ -719,8 +742,10 @@ FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan
     };
     FString Summary = FString::Printf(TEXT("%d machines, estimated machine peak %.0f MW\nInputs: %s\nOutputs: %s"),
                                      Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Plan.Exports));
+    if (Plan.ResidueToBurn > 0)
+        Summary += FString::Printf(TEXT("\nInternal heavy oil residue processed: %.2f m3/min"), Plan.ResidueToBurn);
     if (Plan.InternalFuelRate > 0)
-        Summary += FString::Printf(TEXT("\nInternal: %.2f m3/min heavy oil residue to %.2f m3/min fuel for up to %.0f MW on available fuel"),
-                                   Plan.ResidueToBurn, Plan.InternalFuelRate, Plan.FuelLimitedPowerMW);
+        Summary += FString::Printf(TEXT("\nInternal fuel: %.2f m3/min for up to %.0f MW"),
+                                   Plan.InternalFuelRate, Plan.FuelLimitedPowerMW);
     return Summary;
 }

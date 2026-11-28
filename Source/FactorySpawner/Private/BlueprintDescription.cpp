@@ -228,14 +228,16 @@ FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, c
     if (RatedGeneration > 0.0)
         Description += (bChinese ? TEXT("\n额定发电 ") : TEXT("\nRated generation ")) + FormatQuantity(RatedGeneration) + TEXT(" MW");
     const bool bUsesInternalFuel = Production && Production->InternalFuelRate > 0.0;
+    if (bUsesInternalFuel && Production->ResidueToBurn > 0.0)
+        Description += (bChinese ? TEXT("\n内部加工重油残渣 ") : TEXT("\nHeavy oil residue processed internally ")) +
+                       FormatQuantity(Production->ResidueToBurn) + (bChinese ? TEXT(" m³/分钟") : TEXT(" m³/min"));
     if (bUsesInternalFuel)
     {
         Description += bChinese
-            ? FString::Printf(TEXT("\n内部回用 重油残渣 %s m³/分钟 → 燃料 %s m³/分钟\n按供油量估算发电 %s MW"),
-                              *FormatQuantity(Production->ResidueToBurn), *FormatQuantity(Production->InternalFuelRate),
-                              *FormatQuantity(Production->FuelLimitedPowerMW))
-            : FString::Printf(TEXT("\nInternal reuse: %s m³/min heavy oil residue → %s m³/min fuel\nEstimated generation on available fuel %s MW"),
-                              *FormatQuantity(Production->ResidueToBurn), *FormatQuantity(Production->InternalFuelRate),
+            ? FString::Printf(TEXT("\n内部发电消耗燃料 %s m³/分钟\n按供油量估算发电 %s MW"),
+                              *FormatQuantity(Production->InternalFuelRate), *FormatQuantity(Production->FuelLimitedPowerMW))
+            : FString::Printf(TEXT("\nFuel for internal generation %s m³/min\nEstimated generation on available fuel %s MW"),
+                              *FormatQuantity(Production->InternalFuelRate),
                               *FormatQuantity(Production->FuelLimitedPowerMW));
     }
     if (!ReferenceFuels.IsEmpty())
