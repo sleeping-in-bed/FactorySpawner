@@ -205,8 +205,6 @@ bool FBuildPlanGenerator::Generate(const FFactoryCommand& Command, FString& OutE
     bUseMk2Pump = Cache->HasPipelinePumpMk2(World);
     if (!Production && (!PlanBiomassSupply(Command, OutError) || !PlanGeneratorPipes(Command, OutError)))
         return false;
-    bMultiFloor = Production || BiomassLaneSize > 0 || !GeneratorPipeLanes.IsEmpty() ||
-        Command.Rows.ContainsByPredicate([](const FFactoryCommandToken& Row) { return Row.Floor > 1; });
     TArray<FPreparedRow> Rows;
     Rows.SetNum(Command.Rows.Num());
     for (int32 Index = 0; Index < Rows.Num(); ++Index)
@@ -243,7 +241,6 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
         Trial.Production = Production;
         Trial.bCompact = bCompact;
         Trial.bNoFoundations = bNoFoundations;
-        Trial.bMultiFloor = true;
         Trial.bUseMk2Pump = bUseMk2Pump;
         Trial.Floors = Candidate.Floors;
 
@@ -348,6 +345,7 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
                                             const FBlueprintMeasurement* Expected)
 {
     bNoSigns = Command.bNoSigns;
+    PortSide = Command.PortSide.Get(EPortSide::Right);
     IConsoleVariable* Lightweight = nullptr;
     int32 PreviousLightweightMode = 0;
     ON_SCOPE_EXIT
@@ -371,7 +369,7 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         if (!ProcessRow(Command.Rows[Index], Rows[Index], BiomassOffsets.IsValidIndex(Index) ? BiomassOffsets[Index] : INDEX_NONE, OutError))
             return false;
 
-    if (bMultiFloor && !bNoFoundations)
+    if (!bNoFoundations)
     {
         Lightweight = IConsoleManager::Get().FindConsoleVariable(TEXT("FG.AllowLightweightManagement"));
         if (!Lightweight)
@@ -384,50 +382,46 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         PreviousLightweightMode = Lightweight->GetInt();
         Lightweight->SetWithCurrentPriority(0);
     }
-    if (bMultiFloor && !BuildFloorPlatforms(!bNoFoundations, bSave, OutError))
+    if (!BuildFloorPlatforms(!bNoFoundations, bSave, OutError) || !BuildExternalPower(OutError))
         return false;
-    if (Production ? !BuildProductionLogistics(*Production, OutError) : (bMultiFloor && !ConnectRows(OutError)))
+    if (Production ? !BuildProductionLogistics(*Production, OutError) : !ConnectRows(Command, Rows, OutError))
         return false;
-    if (bMultiFloor && !bNoFoundations && !BuildRoof(OutError))
+    if (!bNoFoundations && (!BuildPortPlatform(OutError) || !BuildRoof(OutError)))
         return false;
 
     FTransform Origin = FTransform::Identity;
-    FIntVector Dimensions(1, 1, 1);
-    if (bMultiFloor || bNoFoundations)
+    FBox Bounds(ForceInit);
+    for (AFGBuildable* Buildable : BuildablesForBlueprint)
     {
-        FBox Bounds(ForceInit);
-        for (AFGBuildable* Buildable : BuildablesForBlueprint)
-        {
-            Bounds += Buildable->GetActorLocation();
-            Bounds += Buildable->GetComponentsBoundingBox(true);
-        }
-        const FVector Center = Bounds.GetCenter();
-        const double OriginZ = bNoFoundations ? 0.0 : -FoundationThickness;
-        Origin.SetTranslation(FVector(Center.X, Center.Y, OriginZ));
-        const FVector Size = Bounds.GetSize();
-        if (Production && Production->MaxHeightMeters.IsSet() &&
-            Size.Z > Production->MaxHeightMeters.GetValue() * 100.0)
-        {
-            OutError = FString::Printf(TEXT("Completed layout needs %.2f m including logistics (maxHeight %d m)."),
-                                       Size.Z / 100.0, Production->MaxHeightMeters.GetValue());
-            return false;
-        }
-        Dimensions = FIntVector(FMath::Max(1, FMath::CeilToInt(Size.X / FoundationSize)),
-                                FMath::Max(1, FMath::CeilToInt(Size.Y / FoundationSize)),
-                                FMath::Max(1, FMath::CeilToInt((Bounds.Max.Z - OriginZ) / FoundationSize)));
-        Measurement.Size = Size;
-        for (const AFGBuildable* Buildable : BuildablesForBlueprint)
-        {
-            if (const auto* Belt = Cast<AFGBuildableConveyorBelt>(Buildable))
-                Measurement.BeltLength += Belt->GetLength();
-            Measurement.Lifts += Buildable->IsA<AFGBuildableConveyorLift>();
-        }
-        if (bSave)
-            UE_LOG(LogFactorySpawner, Display,
-                TEXT("Blueprint layout compact=%d noFoundations=%d: %.2f x %.2f x %.2f m, %.2f m of belt, %d lifts, %d buildables"),
-                bCompact, bNoFoundations, Size.X / 100, Size.Y / 100, Size.Z / 100, Measurement.BeltLength / 100,
-                Measurement.Lifts, BuildablesForBlueprint.Num());
+        Bounds += Buildable->GetActorLocation();
+        Bounds += Buildable->GetComponentsBoundingBox(true);
     }
+    const FVector Center = Bounds.GetCenter();
+    const double OriginZ = bNoFoundations ? 0.0 : -FoundationThickness;
+    Origin.SetTranslation(FVector(Center.X, Center.Y, OriginZ));
+    const FVector Size = Bounds.GetSize();
+    if (Production && Production->MaxHeightMeters.IsSet() &&
+        Size.Z > Production->MaxHeightMeters.GetValue() * 100.0)
+    {
+        OutError = FString::Printf(TEXT("Completed layout needs %.2f m including logistics (maxHeight %d m)."),
+                                   Size.Z / 100.0, Production->MaxHeightMeters.GetValue());
+        return false;
+    }
+    const FIntVector Dimensions(FMath::Max(1, FMath::CeilToInt(Size.X / FoundationSize)),
+                               FMath::Max(1, FMath::CeilToInt(Size.Y / FoundationSize)),
+                               FMath::Max(1, FMath::CeilToInt((Bounds.Max.Z - OriginZ) / FoundationSize)));
+    Measurement.Size = Size;
+    for (const AFGBuildable* Buildable : BuildablesForBlueprint)
+    {
+        if (const auto* Belt = Cast<AFGBuildableConveyorBelt>(Buildable))
+            Measurement.BeltLength += Belt->GetLength();
+        Measurement.Lifts += Buildable->IsA<AFGBuildableConveyorLift>();
+    }
+    if (bSave)
+        UE_LOG(LogFactorySpawner, Display,
+            TEXT("Blueprint layout compact=%d noFoundations=%d: %.2f x %.2f x %.2f m, %.2f m of belt, %d lifts, %d buildables"),
+            bCompact, bNoFoundations, Size.X / 100, Size.Y / 100, Size.Z / 100, Measurement.BeltLength / 100,
+            Measurement.Lifts, BuildablesForBlueprint.Num());
 
     AFGBlueprintSubsystem* BlueprintSubsystem = AFGBlueprintSubsystem::Get(World);
     if (Production && Production->bMinimizeMaterials)
@@ -647,23 +641,17 @@ bool FBuildPlanGenerator::ProcessRow(const FFactoryCommandToken& RowConfig, cons
         OutError = FString::Printf(TEXT("Could not build machine row %d on floor %d"), RowConveyors.Num(), Row.Floor);
         return false;
     }
-    if (!bNoSigns && RowConfig.MachineType == EBuildable::CoalGenerator &&
-        !LabelCoalInlet(RowConveyors.Last().CoalInput, RowConfig.Count, OutError))
-        return false;
-    if (bMultiFloor)
+    for (int32 Index = FirstBuildable; Index < BuildablesForBlueprint.Num(); ++Index)
     {
-        for (int32 Index = FirstBuildable; Index < BuildablesForBlueprint.Num(); ++Index)
+        const AFGBuildable* Buildable = BuildablesForBlueprint[Index];
+        if (Buildable->GetActorLocation().Z == RowZ && Buildable->IsA<AFGBuildableFactory>())
         {
-            const AFGBuildable* Buildable = BuildablesForBlueprint[Index];
-            if (Buildable->GetActorLocation().Z == RowZ && Buildable->IsA<AFGBuildableFactory>())
+            const FBox Bounds = Buildable->GetComponentsBoundingBox(true);
+            if (Bounds.IsValid)
             {
-                const FBox Bounds = Buildable->GetComponentsBoundingBox(true);
-                if (Bounds.IsValid)
-                {
-                    Floor.Top = FMath::Max(Floor.Top, Bounds.Max.Z);
-                    if (Production)
-                        MachineClearances.Add(Bounds.ExpandBy(FVector(65.0, 65.0, 60.0)));
-                }
+                Floor.Top = FMath::Max(Floor.Top, Bounds.Max.Z);
+                if (Production)
+                    MachineClearances.Add(Bounds.ExpandBy(FVector(65.0, 65.0, 60.0)));
             }
         }
     }
@@ -778,9 +766,9 @@ void FBuildPlanGenerator::CalculateMachineSetup(EBuildable MachineType, TSubclas
             BiomassSections.Add({BiomassLane, 1, Splitter[1], Splitter[2]});
         else if (BiomassLane != INDEX_NONE)
             ++BiomassSections.Last().GeneratorCount;
-        if (bFirstUnitInRow && MachineType == EBuildable::CoalGenerator)
-            RowConveyors.Last().CoalInput = Splitter[1];
-        if (bFirstUnitInRow && bMultiFloor && Recipe)
+        if (bFirstUnitInRow && (MachineType == EBuildable::CoalGenerator || MachineType == EBuildable::NuclearReactor))
+            RowConveyors.Last().GeneratorSolidPort = Splitter[1];
+        if (bFirstUnitInRow && Recipe)
         {
             RecordRowPort(MachineBeltConn[Conn.Index], Splitter, EFactoryConnectionDirection::FCD_INPUT,
                           Recipe->GetDefaultObject<UFGRecipe>()->GetIngredients(), RowConveyors.Last().Inputs);
@@ -813,9 +801,15 @@ void FBuildPlanGenerator::CalculateMachineSetup(EBuildable MachineType, TSubclas
                 SpawnLiftOrBeltAndConnect(Merger[1], Prev);
         }
         ConnectionQueue.Output.Enqueue(Merger[0]);
+        if (bFirstUnitInRow && MachineType == EBuildable::NuclearReactor)
+        {
+            for (auto* Port : Merger)
+                if (Port->GetDirection() == EFactoryConnectionDirection::FCD_OUTPUT)
+                    RowConveyors.Last().NuclearWaste = Port;
+        }
         SpawnLiftOrBeltAndConnect(MachineBeltConn[Conn.Index],
                                   MachineType == EBuildable::NuclearReactor ? Merger[3] : Merger[2]);
-        if (bFirstUnitInRow && bMultiFloor && Recipe)
+        if (bFirstUnitInRow && Recipe)
         {
             RecordRowPort(MachineBeltConn[Conn.Index], Merger, EFactoryConnectionDirection::FCD_OUTPUT,
                           Recipe->GetDefaultObject<UFGRecipe>()->GetProducts(), RowConveyors.Last().Outputs);
@@ -851,7 +845,7 @@ void FBuildPlanGenerator::CalculateMachineSetup(EBuildable MachineType, TSubclas
         }
         ConnectionQueue.PipeInput.Enqueue(Cross[0]);
         SpawnPipeAndConnect(Cross[1], MachinePipeConn[Conn.Index]);
-        if (bFirstUnitInRow && Production && Recipe)
+        if (bFirstUnitInRow && Recipe)
             RecordPipePort(MachinePipeConn[Conn.Index], Cross[3], Recipe.GetDefaultObject()->GetIngredients(),
                            RowConveyors.Last().PipeInputs);
     }
@@ -880,7 +874,7 @@ void FBuildPlanGenerator::CalculateMachineSetup(EBuildable MachineType, TSubclas
         }
         ConnectionQueue.PipeOutput.Enqueue(Cross[0]);
         SpawnPipeAndConnect(MachinePipeConn[Conn.Index], Cross[2]);
-        if (bFirstUnitInRow && Production && Recipe)
+        if (bFirstUnitInRow && Recipe)
             RecordPipePort(MachinePipeConn[Conn.Index], Cross[3], Recipe.GetDefaultObject()->GetProducts(),
                            RowConveyors.Last().PipeOutputs);
     }
@@ -966,11 +960,12 @@ AFGBuildable* FBuildPlanGenerator::SpawnMachine(const FVector& Location, EBuilda
 }
 
 TArray<UFGFactoryConnectionComponent*> FBuildPlanGenerator::SpawnSplitterOrMerger(const FVector& Location,
-                                                                                  EBuildable SplitterOrMerger, bool bTurned)
+    EBuildable SplitterOrMerger, bool bTurned, TOptional<double> Yaw)
 {
     const bool bFlip = (SplitterOrMerger == EBuildable::Merger) != bTurned;
     TSubclassOf<AFGBuildable> Class = Cache->GetBuildableClass<AFGBuildable>(SplitterOrMerger);
-    const FTransform UnitTransform = MoveTransform(Location, bFlip);
+    const FTransform UnitTransform = Yaw.IsSet() ? FTransform(FRotator(0, Yaw.GetValue(), 0), Location)
+                                                  : MoveTransform(Location, bFlip);
     AFGBuildable* Spawned = World->SpawnActor<AFGBuildable>(Class, UnitTransform);
     if (!Spawned)
         return {};
@@ -1231,6 +1226,7 @@ bool FBuildPlanGenerator::BuildFloorPlatforms(bool bSpawnFoundations, bool bRepo
     TArray<int32> FloorNumbers;
     Floors.GetKeys(FloorNumbers);
     FloorNumbers.Sort();
+    GroundFloor = FloorNumbers[0];
     for (int32 Index = 0; Index < FloorNumbers.Num(); ++Index)
     {
         const int32 FloorNumber = FloorNumbers[Index];
@@ -1261,6 +1257,22 @@ bool FBuildPlanGenerator::BuildFloorPlatforms(bool bSpawnFoundations, bool bRepo
             return false;
     }
     return true;
+}
+
+bool FBuildPlanGenerator::BuildPortPlatform(FString& OutError)
+{
+    const FFloorLayout& Ground = Floors.FindChecked(GroundFloor);
+    const FIntRect Deck = FoundationTiles(Ground.Footprint);
+    FIntRect Ports = FoundationTiles(ExternalPortBounds);
+    if (PortSide == EPortSide::Left)
+        Ports.Max.X = Deck.Min.X;
+    else
+        Ports.Min.X = Deck.Max.X;
+
+    // Keep the outboard platform attached to the ground deck even if terminals extend beyond its end.
+    Ports.Min.Y = FMath::Min(Ports.Min.Y, Deck.Max.Y - 1);
+    Ports.Max.Y = FMath::Max(Ports.Max.Y, Deck.Min.Y + 1);
+    return SpawnFoundationGrid(Ports, Ground.DeckZ, OutError);
 }
 
 bool FBuildPlanGenerator::BuildRoof(FString& OutError)
@@ -1311,14 +1323,12 @@ void FBuildPlanGenerator::RecordRowPort(UFGFactoryConnectionComponent* MachinePo
     };
     if (MachinePort->GetDirection() != Direction)
         return;
-    if (Production && (!SolidItems.Contains(Item) || AlreadyUsed(Item)))
+    if (!SolidItems.Contains(Item) || AlreadyUsed(Item))
     {
         if (const auto* Unassigned = SolidItems.FindByPredicate([&](const auto& Candidate) { return !AlreadyUsed(Candidate); }))
             Item = *Unassigned;
     }
-    else if (!Item && SolidItems.Num() == 1)
-        Item = SolidItems[0];
-    if (!Item || !SolidItems.Contains(Item) || (Production && AlreadyUsed(Item)))
+    if (!Item || !SolidItems.Contains(Item) || AlreadyUsed(Item))
         return;
 
     for (UFGFactoryConnectionComponent* Port : ManifoldPorts)
@@ -1341,10 +1351,6 @@ bool FBuildPlanGenerator::BuildBiomassSupply(FString& OutError)
         return A.Lane == B.Lane ? A.Input->GetComponentLocation().Z < B.Input->GetComponentLocation().Z
                                 : A.Lane < B.Lane;
     });
-    double GroundZ = TNumericLimits<double>::Max();
-    for (const auto& Floor : Floors)
-        GroundZ = FMath::Min(GroundZ, Floor.Value.DeckZ);
-
     const bool bChinese = FInternationalization::Get().GetCurrentLanguage()->GetName().StartsWith(TEXT("zh"));
     for (int32 Start = 0; Start < BiomassSections.Num();)
     {
@@ -1354,17 +1360,14 @@ bool FBuildPlanGenerator::BuildBiomassSupply(FString& OutError)
         while (End < BiomassSections.Num() && BiomassSections[End].Lane == Lane)
             Count += BiomassSections[End++].GeneratorCount;
 
-        const double TerminalX = PlatformBounds.Min.X - 650.0;
-        const double TerminalY = PlatformBounds.Min.Y - 400.0 - Lane * 500.0;
-        const FVector Location(TerminalX, TerminalY, GroundZ + 100.0);
-        const auto Splitter = SpawnSplitterOrMerger(Location, EBuildable::Splitter);
-        if (Splitter.Num() < 4)
+        const FVector Location = ReserveMaterialPort(true, 100.0);
+        auto* From = SpawnBeltTerminal(Location, true);
+        if (!From)
         {
             OutError = TEXT("Could not create an external biomass fuel inlet.");
             return false;
         }
 
-        auto* From = Splitter[0];
         for (int32 Index = Start; Index < End; ++Index)
         {
             const auto& Section = BiomassSections[Index];
@@ -1372,9 +1375,10 @@ bool FBuildPlanGenerator::BuildBiomassSupply(FString& OutError)
             const FVector A = From->GetComponentLocation();
             const FVector B = To->GetComponentLocation();
             const bool bCrossFloor = !FMath::IsNearlyEqual(A.Z, B.Z, 10.0);
-            const double ShaftX = TerminalX - 450.0 - ((Index - Start) % 2) * 800.0;
+            const double Offset = 450.0 + ((Index - Start) % 2) * 800.0;
+            const double ShaftX = PortSide == EPortSide::Left ? Location.X - Offset : Location.X + Offset;
             const bool bConnected = bCrossFloor
-                ? ConnectRowConveyors(From, To, ShaftX, true, TerminalY, TerminalY, TerminalY, true)
+                ? ConnectRowConveyors(From, To, ShaftX, true, Location.Y, {}, Location.Y, true)
                 : SpawnBeltAndConnect(From, To, {}, {}, {}, true);
             if (!bConnected)
             {
@@ -1400,7 +1404,8 @@ bool FBuildPlanGenerator::BuildBiomassSupply(FString& OutError)
     return true;
 }
 
-bool FBuildPlanGenerator::ConnectRows(FString& OutError)
+bool FBuildPlanGenerator::ConnectRows(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows,
+                                     FString& OutError)
 {
     if (!BuildBiomassSupply(OutError) || !BuildGeneratorPipes(OutError))
         return false;
@@ -1435,6 +1440,60 @@ bool FBuildPlanGenerator::ConnectRows(FString& OutError)
 
         for (const FItemPort& Output : Row.Outputs)
             SupplierRows.FindOrAdd(Output.Item).Add(RowIndex);
+    }
+    for (int32 Index = 0; Index < RowConveyors.Num(); ++Index)
+    {
+        const auto& Row = RowConveyors[Index];
+        const auto ConnectTerminal = [&](FFlowPort Port, TSubclassOf<UFGItemDescriptor> Item, bool bImport)
+        {
+            const FFlowPort Terminal = SpawnFlowTerminal(bImport, Item, 0, 1);
+            return bImport ? ConnectFlow(Terminal, Port, Item, 0) : ConnectFlow(Port, Terminal, Item, 0);
+        };
+        const auto ConnectRecipePorts = [&](bool bImport, const TArray<FItemAmount>& Items)
+        {
+            for (const FItemPort& Belt : bImport ? Row.Inputs : Row.Outputs)
+                if (!Belt.Connection->GetConnection() &&
+                    !ConnectTerminal({Belt.Connection, nullptr, Row.Floor}, Belt.Item, bImport))
+                    return false;
+
+            const auto& Pipes = bImport ? Row.PipeInputs : Row.PipeOutputs;
+            for (const auto& Item : Items)
+                if (auto* Pipe = Pipes.FindRef(Item.ItemClass->GetName()); Pipe && !Pipe->GetConnection())
+                    if (!ConnectTerminal({nullptr, Pipe, Row.Floor}, Item.ItemClass, bImport))
+                        return false;
+            return true;
+        };
+        const auto& Config = Command.Rows[Index];
+        if (const UFGRecipe* Recipe = Rows[Index].Recipe.GetDefaultObject())
+        {
+            if (!ConnectRecipePorts(true, Recipe->GetIngredients()) || !ConnectRecipePorts(false, Recipe->GetProducts()))
+            {
+                OutError = FString::Printf(TEXT("Could not connect external material ports for row %d"), Index + 1);
+                return false;
+            }
+        }
+        else if (Config.MachineType == EBuildable::CoalGenerator)
+        {
+            if (!ConnectCoalInlet(Row.GeneratorSolidPort, Row.Floor, Config.Count, OutError))
+                return false;
+        }
+        else if (Config.MachineType == EBuildable::NuclearReactor)
+        {
+            const auto ConnectNuclearPort = [&](UFGFactoryConnectionComponent* Port, bool bImport, const TCHAR* Label)
+            {
+                const FVector Location = ReserveMaterialPort(bImport, 100.0);
+                const FFlowPort Terminal{SpawnBeltTerminal(Location, bImport), nullptr, GroundFloor};
+                const FFlowPort Manifold{Port, nullptr, Row.Floor};
+                return AddPortLabel(Location + FVector(0, 0, 280), Label) &&
+                    (bImport ? ConnectFlow(Terminal, Manifold, {}, 0) : ConnectFlow(Manifold, Terminal, {}, 0));
+            };
+            if (!ConnectNuclearPort(Row.GeneratorSolidPort, true, TEXT("IN FUEL RODS")) ||
+                !ConnectNuclearPort(Row.NuclearWaste, false, TEXT("OUT NUCLEAR WASTE")))
+            {
+                OutError = TEXT("Could not connect the external nuclear fuel or waste port");
+                return false;
+            }
+        }
     }
     return true;
 }

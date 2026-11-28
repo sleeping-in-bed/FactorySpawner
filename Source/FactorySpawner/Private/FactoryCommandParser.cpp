@@ -62,6 +62,13 @@ bool FFactoryCommandParser::ParseCommand(const FString& Input, FFactoryCommand& 
         TArray<FString> Parts;
         Group.ParseIntoArrayWS(Parts);
 
+        if (Parts[0].Equals(TEXT("portSide"), ESearchCase::IgnoreCase))
+        {
+            if (!ParsePortSide(Parts, Command.PortSide, OutError))
+                return false;
+            continue;
+        }
+
         if (Parts[0].Equals(TEXT("fuel"), ESearchCase::IgnoreCase))
         {
             if (Parts.Num() != 2 || Command.GeneratorFuel.IsSet())

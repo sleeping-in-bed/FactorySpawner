@@ -30,6 +30,7 @@ struct FProductionRequest
     TMap<FString, FString> RecipeChoices;
     TMap<FString, int32> Floors;
     TOptional<int32> BeltTier;
+    TOptional<EPortSide> PortSide;
     TOptional<int32> MaxHeightMeters;
     TOptional<FString> MinMaterialsItem; // An empty item selects minimum total construction cost.
     int32 FloorHeight = 0;

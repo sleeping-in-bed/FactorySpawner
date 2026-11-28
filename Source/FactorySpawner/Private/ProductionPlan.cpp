@@ -90,6 +90,14 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
         Group.TrimStartAndEndInline();
         FString Key;
         FString Value;
+        TArray<FString> Parts;
+        Group.ParseIntoArrayWS(Parts);
+        if (!Parts.IsEmpty() && Parts[0].Equals(TEXT("portSide"), ESearchCase::IgnoreCase))
+        {
+            if (!ParsePortSide(Parts, Out.PortSide, Error))
+                return false;
+            continue;
+        }
         bool* Setting = nullptr;
         if (Group.Equals(TEXT("compact"), ESearchCase::IgnoreCase))
             Setting = &Out.bCompact;
@@ -680,6 +688,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     Command.FloorHeightMeters = Request.FloorHeight;
     Command.BeltTier = BeltTier;
     Command.bCompact = Request.bCompact;
+    Command.PortSide = Request.PortSide;
     Command.bNoFoundations = Request.bNoFoundations;
     Command.bNoSigns = Request.bNoSigns;
 

@@ -94,7 +94,8 @@ bool FBuildPlanGenerator::AddPortLabel(const FVector& Location, const FString& T
     const auto SignClass = Cache->GetBuildableClass<AFGBuildableWidgetSign>(EBuildable::PortSign);
     if (!SignClass)
         return false;
-    if (auto* Sign = World->SpawnActor<AFGBuildableWidgetSign>(SignClass, FTransform(FRotator(0, 180, 0), Location)))
+    const FRotator Rotation(0, PortSide == EPortSide::Left ? 180.0 : 0.0, 0);
+    if (auto* Sign = World->SpawnActor<AFGBuildableWidgetSign>(SignClass, FTransform(Rotation, Location)))
     {
         BuildablesForBlueprint.Add(Sign);
         FPrefabSignData Data;
@@ -109,30 +110,97 @@ bool FBuildPlanGenerator::AddPortLabel(const FVector& Location, const FString& T
     return false;
 }
 
-FBuildPlanGenerator::FFlowPort FBuildPlanGenerator::SpawnFlowTerminal(const FVector& Location, bool bImport,
+FVector FBuildPlanGenerator::ReservePortPosition(int32 Slot, double Height)
+{
+    constexpr double PortClearance = 600.0;
+    constexpr double PortSpacing = 500.0;
+    constexpr double FootprintPadding = 180.0;
+    const double X = PortSide == EPortSide::Left ? PlatformBounds.Min.X - PortClearance
+                                                  : PlatformBounds.Max.X + PortClearance;
+    const auto& Ground = Floors.FindChecked(GroundFloor);
+    const FVector2D Position(X, Ground.Footprint.GetCenter().Y + Slot * PortSpacing);
+    const FVector2D Padding(FootprintPadding, FootprintPadding);
+    ExternalPortBounds += Position - Padding;
+    ExternalPortBounds += Position + Padding;
+    return FVector(Position, Ground.DeckZ + Height);
+}
+
+FVector FBuildPlanGenerator::ReserveMaterialPort(bool bImport, double Height)
+{
+    return ReservePortPosition(bImport ? ++InputPortCount : -++OutputPortCount, Height);
+}
+
+UFGFactoryConnectionComponent* FBuildPlanGenerator::SpawnBeltTerminal(const FVector& Location, bool bImport)
+{
+    const FVector Outward = PortSide == EPortSide::Left ? -FVector::ForwardVector : FVector::ForwardVector;
+    const EBuildable Type = bImport ? EBuildable::Splitter : EBuildable::Merger;
+    const auto OutDirection = bImport ? EFactoryConnectionDirection::FCD_INPUT : EFactoryConnectionDirection::FCD_OUTPUT;
+    const auto InDirection = bImport ? EFactoryConnectionDirection::FCD_OUTPUT : EFactoryConnectionDirection::FCD_INPUT;
+    auto& LocalYaw = bImport ? SplitterInputYaw : MergerOutputYaw;
+    if (!LocalYaw.IsSet())
+    {
+        // The buildable's root is static. Find the connector orientation before spawning at the final yaw.
+        const auto Probe = SpawnSplitterOrMerger(Location, Type, false, 0.0);
+        auto* Port = FindBeltPort(Probe, OutDirection);
+        if (!Port)
+            return nullptr;
+        LocalYaw = Port->GetConnectorNormal().Rotation().Yaw;
+        BuildablesForBlueprint.Pop()->Destroy();
+    }
+    auto Ports = SpawnSplitterOrMerger(Location, Type, false, Outward.Rotation().Yaw - LocalYaw.GetValue());
+    const auto* External = FindBeltPort(Ports, OutDirection);
+    if (!External || FVector::DotProduct(External->GetConnectorNormal(), Outward) < 0.99)
+        return nullptr;
+
+    Ports.Sort([&](const auto& A, const auto& B)
+    {
+        return FVector::DotProduct(A.GetConnectorNormal(), Outward) <
+               FVector::DotProduct(B.GetConnectorNormal(), Outward);
+    });
+    return FindBeltPort(Ports, InDirection);
+}
+
+FBuildPlanGenerator::FFlowPort FBuildPlanGenerator::SpawnFlowTerminal(bool bImport,
     TSubclassOf<UFGItemDescriptor> Item, double Rate, int32 Lane)
 {
-    const FVector Inward(bImport ? 1.0 : -1.0, 0.0, 0.0);
-    const auto FacingIn = [&](const auto& A, const auto& B)
+    const bool bPipe = IsPipeItem(Item);
+    const FVector Location = ReserveMaterialPort(bImport, bPipe ? 175.0 : 100.0);
+    const FString ItemName = UFGItemDescriptor::GetItemName(Item).ToString();
+    const TCHAR* Direction = bImport ? TEXT("IN") : TEXT("OUT");
+    const FString Label = Rate > MinRate
+        ? FString::Printf(TEXT("%s %s %.2f%s [%d]"), Direction, *ItemName, Rate,
+                          bPipe ? TEXT(" m3/min") : TEXT("/min"), Lane)
+        : FString::Printf(TEXT("%s %s"), Direction, *ItemName);
+    if (!AddPortLabel(Location + FVector(0, 0, 280), Label))
+        return {};
+    if (bPipe)
     {
-        return FVector::DotProduct(A.GetConnectorNormal(), Inward) >
-               FVector::DotProduct(B.GetConnectorNormal(), Inward);
-    };
-    const FString Label = FString::Printf(TEXT("%s %s %.2f/min [%d]"), bImport ? TEXT("IN") : TEXT("OUT"),
-                                         *UFGItemDescriptor::GetItemName(Item).ToString(), Rate, Lane);
-    AddPortLabel(Location + FVector(0, 0, 280), Label);
-    if (IsPipeItem(Item))
-    {
+        const FVector Inward = PortSide == EPortSide::Left ? FVector::ForwardVector : -FVector::ForwardVector;
         auto Ports = SpawnPipeCross(Location);
-        if (bCompact)
-            Ports.Sort(FacingIn);
-        return Ports.IsValidIndex(2) ? FFlowPort{nullptr, Ports[bCompact || !bImport ? 0 : 2]} : FFlowPort{};
+        Ports.Sort([&](const auto& A, const auto& B)
+        {
+            return FVector::DotProduct(A.GetConnectorNormal(), Inward) >
+                   FVector::DotProduct(B.GetConnectorNormal(), Inward);
+        });
+        return Ports.Num() == 4 ? FFlowPort{nullptr, Ports[0], GroundFloor} : FFlowPort{};
     }
-    auto Ports = SpawnSplitterOrMerger(Location, bImport ? EBuildable::Splitter : EBuildable::Merger, bCompact && !bImport);
-    if (bCompact)
-        Ports.Sort(FacingIn);
-    const auto Direction = bImport ? EFactoryConnectionDirection::FCD_OUTPUT : EFactoryConnectionDirection::FCD_INPUT;
-    return {FindBeltPort(Ports, Direction), nullptr};
+    return {SpawnBeltTerminal(Location, bImport), nullptr, GroundFloor};
+}
+
+bool FBuildPlanGenerator::BuildExternalPower(FString& OutError)
+{
+    const FVector Entry = ReservePortPosition(0, 0);
+    auto* PowerEntry = SpawnPowerPole(Entry);
+    WirePowerRoute(PowerEntry, FirstMachinePole);
+    if (bBuildFailed || !AddPortLabel(Entry + FVector(0, 0, 450), TEXT("FACTORY POWER")))
+    {
+        OutError = TEXT("Could not connect the factory to its external power pole");
+        return false;
+    }
+
+    // Use a chain of dedicated poles for logistics equipment so the row poles retain their connection slots.
+    CachedPowerConnections.FirstPole = PowerEntry;
+    return true;
 }
 
 bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<UFGItemDescriptor> Item, double Rate)
@@ -434,21 +502,6 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
 
 bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, FString& OutError)
 {
-    int32 GroundFloor = MAX_int32;
-    for (const auto& Floor : Floors)
-        GroundFloor = FMath::Min(GroundFloor, Floor.Key);
-    const FVector Entry(PlatformBounds.Min.X - 300.0, PlatformBounds.Min.Y - (bCompact ? 750.0 : 1800.0), 0.0);
-    auto* PowerEntry = SpawnPowerPole(Entry);
-    WirePowerRoute(PowerEntry, FirstMachinePole);
-    if (bBuildFailed)
-    {
-        OutError = TEXT("Could not connect the factory to its external power pole");
-        return false;
-    }
-    AddPortLabel(Entry + FVector(0, 0, 450), TEXT("FACTORY POWER IN"));
-
-    // Use a chain of dedicated poles for logistics equipment so the row poles retain their connection slots.
-    CachedPowerConnections.FirstPole = PowerEntry;
     if (!BuildGeneratorPipes(OutError))
         return false;
     struct FEndpoint
@@ -483,8 +536,6 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         MaterialSet.Add(Export.Key);
     auto Materials = MaterialSet.Array();
     Materials.Sort();
-    int32 PipeTerminal = 0;
-    TSet<int32> BeltTerminalSlots[2];
     for (const FString& Material : Materials)
     {
         const auto Item = Plan.Items.FindChecked(Material);
@@ -551,54 +602,11 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
 
         const auto Terminals = [&](double Remaining, bool bImport)
         {
-            int32 PreferredSlot = 0;
-            int32 Side = bCompact && !bImport ? 1 : 0;
-            const double TerminalSpacing = bCompact ? 500.0 : 300.0;
-            const double FirstTerminalY = bCompact ? PlatformBounds.Min.Y : Entry.Y;
-            if (!bPipe || bCompact)
-            {
-                // Keep ground-level ports alongside the row that handles the most material.
-                const auto& Rows = bImport ? Sinks : Sources;
-                double HeaviestRate = 0.0;
-                for (const auto& Row : Rows)
-                    if (!Row.bExternal && Row.Remaining > HeaviestRate)
-                    {
-                        const FVector RowPort = Row.Port.Location();
-                        PreferredSlot = FMath::RoundToInt((RowPort.Y - FirstTerminalY) / TerminalSpacing);
-                        if (!bCompact)
-                            Side = RowPort.X > PlatformBounds.GetCenter().X ? 1 : 0;
-                        HeaviestRate = Row.Remaining;
-                    }
-            }
             int32 Lane = 0;
             while (Remaining > MinRate)
             {
                 const double Rate = FMath::Min(Remaining, bPipe ? Plan.PipeCapacity : Plan.BeltCapacity);
-                FVector Location(Entry.X, Entry.Y, 100);
-                if (bPipe && !bCompact)
-                {
-                    Location.X += (PipeTerminal++ + 1) * 600.0;
-                }
-                else
-                {
-                    auto& Slots = BeltTerminalSlots[Side];
-                    const int32 CenterSlot = bCompact ? FMath::Max(0, PreferredSlot) : PreferredSlot;
-                    int32 Slot = CenterSlot;
-                    for (int32 Offset = 1; Slots.Contains(Slot); ++Offset)
-                    {
-                        const int32 Before = CenterSlot - Offset;
-                        const bool bCannotUseBefore = (bCompact && Before < 0) || Slots.Contains(Before);
-                        Slot = bCannotUseBefore ? CenterSlot + Offset : Before;
-                    }
-                    Slots.Add(Slot);
-                    if (bCompact)
-                        Location.X = Side == 0 ? PlatformBounds.Min.X - 600.0 : PlatformBounds.Max.X + 600.0;
-                    else if (Side == 1)
-                        Location.X = PlatformBounds.Max.X + 300.0;
-                    Location.Y = FirstTerminalY + Slot * TerminalSpacing;
-                }
-                FFlowPort Port = SpawnFlowTerminal(Location, bImport, Item, Rate, ++Lane);
-                Port.Floor = GroundFloor;
+                const FFlowPort Port = SpawnFlowTerminal(bImport, Item, Rate, ++Lane);
                 if (!Port)
                     return false;
                 (bImport ? Sources : Sinks).Add({Port, INDEX_NONE, Rate, false, true});

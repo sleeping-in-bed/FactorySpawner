@@ -9,8 +9,8 @@
 #include "Internationalization/Internationalization.h"
 #include "Resources/FGItemDescriptor.h"
 
-bool FBuildPlanGenerator::LabelCoalInlet(const UFGFactoryConnectionComponent* Input, int32 GeneratorCount,
-                                        FString& OutError)
+bool FBuildPlanGenerator::ConnectCoalInlet(UFGFactoryConnectionComponent* Input, int32 Floor, int32 GeneratorCount,
+                                          FString& OutError)
 {
     if (!Input || Input->GetDirection() != EFactoryConnectionDirection::FCD_INPUT || Input->GetConnection())
     {
@@ -37,10 +37,12 @@ bool FBuildPlanGenerator::LabelCoalInlet(const UFGFactoryConnectionComponent* In
     const FString Label = bChinese
         ? FString::Printf(TEXT("煤炭输入 %d | %.2f/分钟"), Number, Rate)
         : FString::Printf(TEXT("COAL IN %d | %.2f/min"), Number, Rate);
-    const FVector Location = Input->GetComponentLocation() + Input->GetConnectorNormal() * 120.0 + FVector(0, 0, 280.0);
-    if (!AddPortLabel(Location, Label))
+    const FVector Location = ReserveMaterialPort(true, 100.0);
+    const FFlowPort Terminal{SpawnBeltTerminal(Location, true), nullptr, GroundFloor};
+    if (!ConnectFlow(Terminal, {Input, nullptr, Floor}, Descriptor, Rate) ||
+        !AddPortLabel(Location + FVector(0, 0, 280), Label))
     {
-        OutError = FString::Printf(TEXT("Could not label coal inlet %d."), Number);
+        OutError = FString::Printf(TEXT("Could not connect coal inlet %d."), Number);
         return false;
     }
     return true;
@@ -136,22 +138,7 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
     if (GeneratorPipeLanes.IsEmpty())
         return true;
 
-    double GroundZ = TNumericLimits<double>::Max();
-    for (const auto& Floor : Floors)
-        GroundZ = FMath::Min(GroundZ, Floor.Value.DeckZ);
-
-    if (!Production)
-    {
-        const FVector PowerLocation(PlatformBounds.Min.X - 450.0, PlatformBounds.Min.Y - 700.0, GroundZ);
-        auto* PowerEntry = SpawnPowerPole(PowerLocation);
-        WirePowerRoute(PowerEntry, FirstMachinePole);
-        CachedPowerConnections.FirstPole = PowerEntry;
-        if (bBuildFailed || !AddPortLabel(PowerLocation + FVector(0.0, 0.0, 450.0), TEXT("POWER / PUMP STARTUP")))
-        {
-            OutError = TEXT("Could not build the generator power connection.");
-            return false;
-        }
-    }
+    const double GroundZ = Floors.FindChecked(GroundFloor).DeckZ;
 
     const auto TakePort = [](TArray<UFGPipeConnectionComponent*>& Ports, const FVector& Direction)
     {
@@ -175,19 +162,26 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
         });
         const double ShaftX = PlatformBounds.Min.X - 1600.0 - 650.0 * Index;
         const FVector Entry(ShaftX, PlatformBounds.Min.Y - 1150.0, GroundZ + 175.0);
-        const FString Label = FString::Printf(TEXT("IN %d | %s %.2f m3/min"), Index + 1,
-            *UFGItemDescriptor::GetItemName(Lane.Item).ToString(), Lane.Rate);
         auto Ports = SpawnPipeCross(Entry);
-        if (Ports.Num() != 4 || (!Production && !AddPortLabel(Entry + FVector(0.0, -200.0, 300.0), Label)))
+        if (Ports.Num() != 4)
         {
             OutError = TEXT("Could not build a generator fluid inlet.");
             return false;
         }
         auto* Previous = TakePort(Ports, FVector::RightVector);
-        if (Production)
-            Lane.InternalInlet = TakePort(Ports, -FVector::ForwardVector);
-        // External feed must reach the inlet and provide enough residual head for the first pump.
+        auto* Inlet = TakePort(Ports, -FVector::ForwardVector);
         double HeadCeiling = Previous->GetComponentLocation().Z + 650.0;
+        if (Production)
+            Lane.InternalInlet = Inlet;
+        else
+        {
+            const FFlowPort Terminal = SpawnFlowTerminal(true, Lane.Item, Lane.Rate, Index + 1);
+            if (!Terminal || !ConnectPipeRoute(Terminal.Pipe, Inlet, Lane.Item, 0.0, HeadCeiling))
+            {
+                OutError = FString::Printf(TEXT("Could not connect generator fluid inlet %d."), Index + 1);
+                return false;
+            }
+        }
         for (int32 SectionIndex = 0; SectionIndex < Lane.Sections.Num(); ++SectionIndex)
         {
             auto* Section = Lane.Sections[SectionIndex];

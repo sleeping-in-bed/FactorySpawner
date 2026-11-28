@@ -154,7 +154,8 @@ class FBuildPlanGenerator
         TArray<FItemPort> Outputs;
         TMap<FString, UFGPipeConnectionComponent*> PipeInputs;
         TMap<FString, UFGPipeConnectionComponent*> PipeOutputs;
-        UFGFactoryConnectionComponent* CoalInput = nullptr;
+        UFGFactoryConnectionComponent* GeneratorSolidPort = nullptr;
+        UFGFactoryConnectionComponent* NuclearWaste = nullptr;
     };
 
     struct FBiomassSection
@@ -184,7 +185,7 @@ class FBuildPlanGenerator
     bool PlanBiomassSupply(const FFactoryCommand& Command, FString& OutError);
     bool PlanGeneratorPipes(const FFactoryCommand& Command, FString& OutError);
     bool BuildGeneratorPipes(FString& OutError);
-    bool LabelCoalInlet(const UFGFactoryConnectionComponent* Input, int32 GeneratorCount, FString& OutError);
+    bool ConnectCoalInlet(UFGFactoryConnectionComponent* Input, int32 Floor, int32 GeneratorCount, FString& OutError);
     bool ProcessRow(const FFactoryCommandToken& RowConfig, const FPreparedRow& Row, int64 BiomassOffset,
                     FString& OutError);
     void PlaceMachines(const FFactoryCommandToken& RowConfig, TSubclassOf<UFGRecipe> Recipe, double Width, int32 Length,
@@ -201,7 +202,8 @@ class FBuildPlanGenerator
                       const TOptional<float>& Underclock, UFGPowerConnectionComponent*& outPowerConn,
                       TArray<UFGFactoryConnectionComponent*>& outBeltConn,
                       TArray<UFGPipeConnectionComponent*>& outPipeConn);
-    TArray<UFGFactoryConnectionComponent*> SpawnSplitterOrMerger(const FVector& Location, EBuildable SplitterOrMerger, bool bTurned = false);
+    TArray<UFGFactoryConnectionComponent*> SpawnSplitterOrMerger(const FVector& Location, EBuildable SplitterOrMerger,
+                                                                bool bTurned = false, TOptional<double> Yaw = {});
     void SpawnLiftOrBeltAndConnect(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To);
     bool SpawnBeltAndConnect(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To,
                              TOptional<double> BypassX = {}, TOptional<double> FromAisleY = {},
@@ -214,6 +216,7 @@ class FBuildPlanGenerator
     static double RoofSurfaceZ(double ObstructionZ);
     bool SpawnFoundationGrid(const FIntRect& Tiles, double SurfaceZ, FString& OutError);
     bool BuildFloorPlatforms(bool bSpawnFoundations, bool bReportFloors, FString& OutError);
+    bool BuildPortPlatform(FString& OutError);
     bool BuildRoof(FString& OutError);
     FString DescribeBlueprint(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows,
                               const FString& PreviousDescription) const;
@@ -225,14 +228,17 @@ class FBuildPlanGenerator
     bool CanRunBeltViaAisle(const FVector& Start, const FVector& End, double TrackX, double StartY, double EndY) const;
     TArray<FFlowPort> ExpandFlow(FFlowPort Root, bool bSource, int32 Links, int32 OverflowLinks,
                                   TSubclassOf<UFGItemDescriptor> Item);
-    FFlowPort SpawnFlowTerminal(const FVector& Location, bool bImport, TSubclassOf<UFGItemDescriptor> Item,
-                                double Rate, int32 Lane);
+    FVector ReservePortPosition(int32 Slot, double Height);
+    FVector ReserveMaterialPort(bool bImport, double Height);
+    UFGFactoryConnectionComponent* SpawnBeltTerminal(const FVector& Location, bool bImport);
+    FFlowPort SpawnFlowTerminal(bool bImport, TSubclassOf<UFGItemDescriptor> Item, double Rate, int32 Lane);
+    bool BuildExternalPower(FString& OutError);
     bool AddPortLabel(const FVector& Location, const FString& Text);
     void RecordPipePort(UFGPipeConnectionComponent* MachinePort,
                         UFGPipeConnectionComponent* RowPort,
                         const TArray<FItemAmount>& RecipeItems, TMap<FString, UFGPipeConnectionComponent*>& Ports);
     void WirePowerRoute(UFGPowerConnectionComponent* From, UFGPowerConnectionComponent* To);
-    bool ConnectRows(FString& OutError);
+    bool ConnectRows(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, FString& OutError);
     bool BuildBiomassSupply(FString& OutError);
     bool ConnectRowConveyors(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To,
                              double ShaftX, bool bCrossFloor, TOptional<double> FromAisleY = {},
@@ -265,6 +271,13 @@ class FBuildPlanGenerator
     double BiomassFuelRate = 0.0;
     int32 BiomassLaneSize = 0;
     FBox2D PlatformBounds{ForceInit};
+    FBox2D ExternalPortBounds{ForceInit};
+    int32 GroundFloor = MAX_int32;
+    int32 InputPortCount = 0;
+    int32 OutputPortCount = 0;
+    EPortSide PortSide = EPortSide::Right;
+    TOptional<double> SplitterInputYaw;
+    TOptional<double> MergerOutputYaw;
     double FloorHeight = 0;
     double XCursor = 0;
     double YCursor = 0;
@@ -278,7 +291,6 @@ class FBuildPlanGenerator
     TArray<FBox> InteriorLiftClearances;
     int32 LogisticsJunction = 0;
     int32 PipeShaftCount = 0;
-    bool bMultiFloor = false;
     bool bCompact = false;
     bool bNoFoundations = false;
     bool bRowTurned = false;
