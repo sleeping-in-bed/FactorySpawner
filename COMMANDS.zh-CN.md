@@ -1,8 +1,9 @@
 # Factory Spawner 命令手册与物品对照
 
-适用版本为 Factory Spawner 2.12.1 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
+适用版本为 Factory Spawner 2.13.0 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
 
 - [按产量生成生产线](#按产量生成生产线)
+- [替代配方预设](#替代配方预设)
 - [超市蓝图](#超市蓝图)
 - [蓝图图标](#蓝图图标)
 - [按台数生成机器排](#按台数生成机器排)
@@ -26,7 +27,8 @@
 | `Rotor=10` | 让生产线每分钟输出 10 个转子。多个产物用逗号分隔。 |
 | `import IronScrew` | 从外部输入螺丝，省去生产线内的螺丝加工。 |
 | `recipe Rotor=Alternate_Rotor` | 指定转子使用钢制转子配方。左侧填物品 ID，右侧填配方 ID。默认使用已解锁的配方。 |
-| `allowLockedRecipes` | 允许 `plan` 或 `build` 使用本条命令里以 `recipe` 明确指定的未解锁配方。其他配方仍从已解锁列表自动选择，配方解锁进度保留原样。 |
+| `recommendedAlts`、`pureAlts`、`complexAlts` | 启用可叠加的[替代配方预设](#替代配方预设)。 |
+| `allowLockedRecipes` | 允许 `plan` 或 `build` 使用本条命令手动指定或所选预设中的未解锁配方，配方解锁进度保留原样。 |
 | `export HeavyOilResidue` | 把重油残渣作为独立副产物输出，避免它参与这条产线的副产物回用。未被消耗的副产物也会自动安排出口。 |
 | `floor Rotor=2` | 把配方 ID 为 `Rotor` 的机器固定到第 2 层。可指定第 1 至 8 层。`floor` 按配方定位，选用替代配方时应填写对应配方 ID。 |
 | `floorHeight 32` | 指定相邻楼层的最小间距，范围 16–64 米。实际层距可以因设备高度和净空要求增大。 |
@@ -101,6 +103,25 @@ Invoke-RestMethod -Uri "$api/blueprints/status?id=$($job.id)"
 /FactorySpawner plan IronPlate=60, IronRod=30, IronScrew=120, beltTier 1, noFoundations, minMaterials IronPlate
 /FactorySpawner build IronPlate=60, IronRod=30, IronScrew=120, beltTier 1, noFoundations, minMaterials IronPlate
 ~~~
+
+## 替代配方预设
+
+三个选项都能单独启用或叠加，应用于 `plan`、`build` 和超市蓝图里的成品及其上游产线。
+
+| 选项 | 配方组 | 配方 |
+| --- | --- | --- |
+| `recommendedAlts` | 推荐替代配方 | 铸铁螺丝、坚固钢锭 |
+| `pureAlts` | 高纯度锭替代配方 | 高纯度铁锭、高纯度铜锭、热压铜板、塑性混凝土、纯石英晶体、高纯度钦金锭 |
+| `complexAlts` | 高复杂度推荐替代配方 | 拼接铁板、铁制电线、熔合急速电线、镀层铁板、镀层电缆 |
+
+同一产物按 `recipe` 手动指定 ＞ `complexAlts` ＞ `pureAlts` ＞ `recommendedAlts` ＞ 默认配方选择，参数可按任意顺序书写。手动指定原版配方也能覆盖预设。预设配方未解锁时依次尝试可用选项。`allowLockedRecipes` 允许选中的预设或手动配置使用未解锁的配方。用 `import` 外供的物品会跳过对应的预设。
+
+~~~
+/FactorySpawner plan Cement=60, CopperSheet=30, pureAlts, recipe Cement=Concrete
+/FactorySpawner build IronScrew=60, IronPlateReinforced=10, recommendedAlts, pureAlts, complexAlts
+~~~
+
+第一条将使用原版混凝土配方，铜板仍可使用热压配方。预览会列出实际选中的替代配方，保存后的说明则列出实际装进机器的替代配方。高纯度组使用的水会计入外部输入。
 
 ## 超市蓝图
 

@@ -106,7 +106,7 @@ Use `plan` to preview inputs, outputs and estimated machine power. Use `build` t
 Targets and interfaces use units/min for solid items or m³/min for fluids. Names can be localized display names or internal identifiers. For example, the AI Expansion Server can also be requested as `SpaceElevatorPart_12=1`. Use comma-separated settings:
 
 - `import Item` uses an external supply of that item.
-- `recipe Item=RecipeName` chooses a specific unlocked recipe for an item.
+- `recipe Item=RecipeName` selects a specific recipe for an item, including its original recipe.
 - `export Item` exports production of that item as a byproduct instead of using it inside the factory.
 - `floor RecipeName=3` sets the floor of a recipe.
 - `floorHeight 48` sets the minimum floor spacing in metres for a production plan. `beltTier 5` selects the belt and lift tier.
@@ -118,9 +118,28 @@ Targets and interfaces use units/min for solid items or m³/min for fluids. Name
 - `noFoundations` omits floor decks, the external port platform, and the roof. With foundations enabled, the port platform joins the ground deck and the roof covers the top deck. Both count toward the blueprint construction cost.
 - Add `noSigns` to `build` to skip all port signs and their construction materials. Material ports, the power pole and all connections are still included.
 
-The planner works from unlocked recipes and shares upstream production between targets. It packs machine rows into parallel bands, groups machines taller than 12 m on one equipment floor, and rounds each deck spacing up to the next metre after leaving 1.5 m of clearance below the next foundation. An explicit `floor` assignment takes priority. Surplus byproducts get their own outlets. If a closed recycling loop cannot start with the available inputs, the planner reports the missing starter supply. Use `import` to feed that material from outside.
+The planner defaults to unlocked recipes and shares upstream production between targets. It packs machine rows into parallel bands, groups machines taller than 12 m on one equipment floor, and rounds each deck spacing up to the next metre after leaving 1.5 m of clearance below the next foundation. An explicit `floor` assignment takes priority. Surplus byproducts get their own outlets. If a closed recycling loop cannot start with the available inputs, the planner reports the missing starter supply. Use `import` to feed that material from outside.
 
 Blueprints are named after their products and rates or machine rows, with a short suffix to distinguish configurations. The `plan` command previews the name. Add `, name Rotor factory` to either command form to choose a specific name. Generating the same name replaces that blueprint in the current game session. The blueprint description records external input, output and byproduct rates, plus estimated peak power use or rated generation with reference fuels. Regeneration updates this information and preserves user notes. After placing it, connect the material inputs and the external power pole. The default signs identify each port and mark the pole as `FACTORY POWER IN`. Solid inputs and outlets are arranged along the ground-level sides near their production rows. Pipe ports are grouped at the front in the default layout. In compact layouts, belt and pipe inputs share one side of the factory and outputs share the opposite side, with at least 5 metres between ports on either side. Supply liquids with enough pressure and keep product and byproduct outlets clear.
+
+### Alternate recipe presets
+
+Add one or more presets to `plan` or `build`. They apply to requested products and their upstream ingredients, including in supermarket layouts.
+
+| Option | Recipes |
+| --- | --- |
+| `recommendedAlts` | Cast Screws, Solid Steel Ingot |
+| `pureAlts` | Pure Iron Ingot, Pure Copper Ingot, Steamed Copper Sheet, Wet Concrete, Pure Quartz Crystal, Pure Caterium Ingot |
+| `complexAlts` | Stitched Iron Plate, Iron Wire, Fused Quickwire, Coated Iron Plate, Coated Cable |
+
+For each item, `recipe` takes precedence over `complexAlts`, followed by `pureAlts`, `recommendedAlts`, and the default recipe. Flag order is independent of priority. An explicit `recipe` can select the original recipe. `import` supplies an item externally. Unavailable preset recipes fall back to the next available choice. Add `allowLockedRecipes` to let selected presets and explicit `recipe` settings use locked recipes for the blueprint without unlocking them in the save.
+
+```text
+/FactorySpawner plan Cement=60, CopperSheet=30, pureAlts, recipe Cement=Concrete
+/FactorySpawner build IronScrew=60, IronPlateReinforced=10, recommendedAlts, pureAlts, complexAlts
+```
+
+The preview lists the alternates selected for the plan. The saved blueprint description lists the alternate recipes actually installed on its machines, along with input rates such as the water required by `pureAlts`.
 
 ### Commands from files and local HTTP
 

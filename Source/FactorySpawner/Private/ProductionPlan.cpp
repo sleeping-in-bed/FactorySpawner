@@ -5,11 +5,36 @@
 #include "Buildables/FGBuildableManufacturerVariablePower.h"
 #include "FGRecipe.h"
 #include "FGRecipeManager.h"
+#include "Internationalization/Culture.h"
+#include "Internationalization/Internationalization.h"
 #include "Resources/FGResourceDescriptor.h"
 
 namespace
 {
     constexpr double Epsilon = 0.00001;
+
+    struct FPresetRecipe
+    {
+        bool FProductionRequest::*Enabled;
+        const TCHAR* Id;
+    };
+
+    // Process enabled presets from lowest to highest priority. The game recipe supplies the product ID.
+    constexpr FPresetRecipe RecipePresets[] = {
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_Screw_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_IngotSteel_1_C")},
+        {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_PureIronIngot_C")},
+        {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_PureCopperIngot_C")},
+        {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_SteamedCopperSheet_C")},
+        {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_WetConcrete_C")},
+        {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_PureQuartzCrystal_C")},
+        {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_PureCateriumIngot_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_ReinforcedIronPlate_2_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_Wire_1_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_Quickwire_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CoatedIronPlate_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CoatedCable_C")}
+    };
 
     FString Normalize(FString Value, const TCHAR* Prefix, bool bClassName)
     {
@@ -123,6 +148,12 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
             Setting = &Out.bBurnResidualFuel;
         else if (Group.Equals(TEXT("allowLockedRecipes"), ESearchCase::IgnoreCase))
             Setting = &Out.bAllowLockedRecipes;
+        else if (Group.Equals(TEXT("recommendedAlts"), ESearchCase::IgnoreCase))
+            Setting = &Out.bRecommendedAlts;
+        else if (Group.Equals(TEXT("pureAlts"), ESearchCase::IgnoreCase))
+            Setting = &Out.bPureAlts;
+        else if (Group.Equals(TEXT("complexAlts"), ESearchCase::IgnoreCase))
+            Setting = &Out.bComplexAlts;
         if (Setting)
         {
             if (*Setting)
@@ -516,10 +547,16 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
 
     const auto& Available = Manager->GetAllAvailableRecipes();
     auto Candidates = Available;
+    TArray<FString> PresetRecipes;
+    for (const FPresetRecipe& Preset : RecipePresets)
+        if (Request.*Preset.Enabled)
+            PresetRecipes.Emplace(Preset.Id);
     TSet<TSubclassOf<UFGRecipe>> ExplicitOnly;
-    if (Request.bAllowLockedRecipes && !Request.RecipeChoices.IsEmpty())
+    if (Request.bAllowLockedRecipes && (!Request.RecipeChoices.IsEmpty() || !PresetRecipes.IsEmpty()))
     {
         TSet<FString> Selectors;
+        for (const FString& Recipe : PresetRecipes)
+            Selectors.Add(Normalize(Recipe, TEXT("Recipe_"), true));
         for (const auto& Choice : Request.RecipeChoices)
             Selectors.Add(Normalize(Choice.Value, TEXT("Recipe_"), true));
         for (const auto& Class : Manager->GetAllRecipes())
@@ -618,6 +655,12 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     {
         Error = TEXT("burnFuel requires fuel produced inside the blueprint. Remove its import or export.");
         return false;
+    }
+    for (const FString& Id : PresetRecipes)
+    {
+        const auto* Recipe = Recipes.FindByPredicate([&](const FProductionRecipe& Entry) { return Entry.Id == Id; });
+        if (Recipe && !Resolved.Imports.Contains(Recipe->Outputs[0].Item))
+            Resolved.RecipeChoices.Add(Recipe->Outputs[0].Item, Id);
     }
     for (const auto& Choice : Request.RecipeChoices)
     {
@@ -870,11 +913,37 @@ FIntVector SupermarketSplitCounts(int32 Lines)
     return FIntVector(Lines / 2, Lines - Lines / 2, 0);
 }
 
+FString DescribeAlternateRecipes(const TSet<TSubclassOf<UFGRecipe>>& Recipes, bool bChinese)
+{
+    TArray<FString> Names;
+    for (const auto& Recipe : Recipes)
+    {
+        if (!Recipe || !(Recipe->GetName().StartsWith(TEXT("Recipe_Alternate_")) ||
+                         Recipe->GetPathName().Contains(TEXT("/AlternateRecipes/"))))
+            continue;
+        FString Name = Recipe.GetDefaultObject()->GetDisplayName().ToString();
+        Name.RemoveFromStart(TEXT("替代："));
+        Name.RemoveFromStart(TEXT("Alternate:"));
+        Names.AddUnique(Name.TrimStartAndEnd());
+    }
+    if (Names.IsEmpty())
+        return {};
+    Names.Sort();
+    return (bChinese ? TEXT("\n替代配方：") : TEXT("\nAlternate recipes: ")) +
+        FString::Join(Names, bChinese ? TEXT("、") : TEXT(", "));
+}
+
 FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan& Plan)
 {
     int32 Machines = 0;
     for (const FFactoryCommandToken& Row : Command.Rows)
         Machines += Row.Count;
+    TSet<TSubclassOf<UFGRecipe>> Recipes;
+    for (const FProductionRow& Row : Plan.Rows)
+        if (Row.Recipe)
+            Recipes.Add(Row.Recipe);
+    const bool bChinese = FInternationalization::Get().GetCurrentLanguage()->GetName().StartsWith(TEXT("zh"));
+    const FString AlternateSummary = DescribeAlternateRecipes(Recipes, bChinese);
     const auto DescribeRates = [&](const TMap<FString, double>& Rates)
     {
         TArray<FString> Keys;
@@ -937,7 +1006,7 @@ FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan
                                            *FString::Join(Lines, TEXT(", ")));
         if (!Plan.Exports.IsEmpty())
             Summary += TEXT("\nByproduct exports: ") + DescribeRates(Plan.Exports);
-        return Summary;
+        return Summary + AlternateSummary;
     }
     FString Summary = FString::Printf(TEXT("%d machines, estimated machine peak %.0f MW\nInputs: %s\nOutputs: %s"),
                                      Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Plan.Exports));
@@ -946,5 +1015,5 @@ FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan
     if (Plan.InternalFuelRate > 0)
         Summary += FString::Printf(TEXT("\nInternal fuel: %.2f m3/min for up to %.0f MW"),
                                    Plan.InternalFuelRate, Plan.FuelLimitedPowerMW);
-    return Summary;
+    return Summary + AlternateSummary;
 }

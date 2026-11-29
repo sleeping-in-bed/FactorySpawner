@@ -38,6 +38,15 @@ bool FFactorySpawnerProductionParser::RunTest(const FString&)
     TestFalse(TEXT("Signs enabled by default"), Request.bNoSigns);
     TestFalse(TEXT("Valves enabled by default"), Request.bNoValves);
     TestFalse(TEXT("Residual fuel burning disabled by default"), Request.bBurnResidualFuel);
+    TestFalse(TEXT("Recipe presets are opt-in"), Request.bRecommendedAlts || Request.bPureAlts || Request.bComplexAlts);
+    if (!TestTrue(TEXT("Recipe presets can be stacked with a manual base recipe"),
+                  ParseProductionRequest(TEXT("plan CopperSheet=30, complexAlts, recipe Cement=Concrete, "
+                                              "PUREALTS, Cement=60, recommendedAlts, allowLockedRecipes"), Request, Error)))
+        return false;
+    TestTrue(TEXT("All three presets are enabled"), Request.bRecommendedAlts && Request.bPureAlts && Request.bComplexAlts);
+    TestTrue(TEXT("Locked recipes require opt-in"), Request.bAllowLockedRecipes);
+    TestEqual(TEXT("Preserve the manual base recipe"), Request.RecipeChoices.FindRef(TEXT("Cement")), FString(TEXT("Concrete")));
+    TestFalse(TEXT("Reject duplicate preset"), ParseProductionRequest(TEXT("plan Cable=10, complexAlts, COMPLEXALTS"), Request, Error));
     if (!TestTrue(TEXT("Compact build without foundations or signs"),
                   ParseProductionRequest(TEXT("build Motor=10, CoMpAcT, noFoundations, NoSiGnS"), Request, Error)))
         return false;

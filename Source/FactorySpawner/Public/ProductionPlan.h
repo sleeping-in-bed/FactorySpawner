@@ -46,6 +46,9 @@ struct FProductionRequest
     bool bBurnFuel = false;
     bool bBurnResidualFuel = false;
     bool bAllowLockedRecipes = false;
+    bool bRecommendedAlts = false;
+    bool bPureAlts = false;
+    bool bComplexAlts = false;
 };
 
 struct FProductionOrder
@@ -108,3 +111,4 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
 bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionRequest Request,
                          int32 BeltTier, int32 PipeTier, FFactoryCommand& Command, FProductionPlan& Plan, FString& Error);
 FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan& Plan);
+FString DescribeAlternateRecipes(const TSet<TSubclassOf<UFGRecipe>>& Recipes, bool bChinese);
