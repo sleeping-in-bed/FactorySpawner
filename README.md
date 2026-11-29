@@ -2,73 +2,71 @@
 
 https://ficsit.app/mod/FactorySpawner
 
-**Version 2.3.0 - Satisfactory 1.2 compatibility update (2026-06-15)**
+**2.3.0 版 · 适配《幸福工厂》1.2（2026-06-15）**
 
-- 🔧 Updated for Satisfactory 1.2 / SML 3.12 (Unreal Engine 5.6)
+- 适配《幸福工厂》1.2 和 SML 3.12（虚幻引擎 5.6）。
 
-**Version 2.2.0 - Release (2025-12-24)**
+**2.2.0 版 · 发布于 2025-12-24**
 
-**License:** [MIT](LICENSE)
+使用 [MIT 许可证](LICENSE)。
 
-## 🎉 What's New
+## 2.2.0 新增功能
 
-- ⚡ **Power generators added** — Coal Generator, Fuel Generator, Nuclear Power Plant.
-- 📝 **Display name support** — Type recipes as shown in-game (e.g., "IronIngot" instead of "IngotIron"). But both work.
+- 支持燃煤发电机、燃油发电机和核电站。
+- 可以用游戏内显示名称或内部 ID 指定配方。例如，`IronIngot` 和 `IngotIron` 都可用于指定铁锭配方。
 
-## From Version 2.1.0
+## 2.1.0 新增功能
 
-- 🆕 **Conveyor lifts added** — Adds more compact vertical designs; lift tier matches belt tier.
-- 🏭 **Added remaining production machines** — Packager, Converter, Particle Accelerator, Quantum Encoder.
+- 支持传送带升降机，方便生成紧凑的多层蓝图。升降机等级与传送带一致。
+- 新增打包机、转换器、粒子加速器和量子编码器。
 
-## From Version 2.0.0
+## 2.0.0 新增功能
 
-- 🔥 **Blueprint generation via chat commands** - No more schematics or recipes needed!
-- 🔄 **Automatic belt tier detection** - Uses your highest unlocked belt tier (Mk1-Mk6)
-- 💧 **Automatic pipeline tier** - Automatically uses Mk2 pipes when unlocked
-- ⚙️ **Optional belt tier override** - Force a specific belt tier with `beltTier {number}`
-
----
-
-**Factory Spawner** takes the hassle out of manually placing and wiring every machine.  
-Simply tell it what you want to produce and how many machines you need, and it will:
-
-- ✅ Spawn the requested machines and set their recipes
-- 🔄 Automatically connect everything with belts
-- ⚡ Wire up power poles and connect them to the grid
-- 🛠️ Handle splitters, mergers, and constructors for smooth production chains
+- 支持通过游戏内聊天命令生成蓝图。
+- 自动使用已解锁的最高传送带等级（Mk.1–Mk.6）。
+- 解锁二级管道后自动使用二级管道。
+- 可通过 `beltTier {number}` 手动指定传送带等级。
 
 ---
 
-# Usage
+**Factory Spawner** 是《幸福工厂》的自动蓝图生成模组。输入目标产量或机器数量，模组会安排机器和配方，接好传送带、管道和电线，再把成品布局保存为游戏蓝图。
+
+- 按产量规划整条产线，也可以按台数和楼层指定机器。
+- 自动放置分流器、合流器和升降机，连接产线与对外接口。
+- 自动铺设内部电线，留出对外接电点。
+
+---
+
+# 使用方法
 
 [中文命令手册与物品对照](COMMANDS.zh-CN.md)
 
-## Quick Start
+## 快速上手
 
-Open the chat and type your factory command, e. g.
+打开游戏内聊天框，输入下面的命令即可生成铁板产线。
 
 ```bash
 /FactorySpawner 2 Smelter IngotIron, 3 Constructor IronPlate
 ```
 
-The generated blueprint is named after the machine rows. The chat message shows the name to look for.
+生成的蓝图按机器排自动命名。聊天框会显示名称，可以按名称在建造菜单的蓝图栏中查找。
 
-![Demo Screenshot](https://raw.githubusercontent.com/uniqueSimon/FactorySpawner/refs/heads/master/Images/screenshot.PNG)
+![蓝图示例截图](https://raw.githubusercontent.com/uniqueSimon/FactorySpawner/refs/heads/master/Images/screenshot.PNG)
 
-## Command Syntax
+## 按台数指定机器
 
 ```bash
 /FactorySpawner {number} {machine type} {recipe} {underclock}
 ```
 
-(without curly braces)
+输入时用实际值替换花括号里的内容。
 
-- **number** → Number of machines in a row
-- **machine type** → Smelter, Constructor, Assembler, Foundry, Manufacturer, Refinery, Blender, Packager, Converter, ParticleAccelerator, QuantumEncoder, BiomassGenerator, CoalGenerator, FuelGenerator, NuclearReactor
-- **recipe** (optional) → e.g. IngotIron, IronPlate, Motor, Computer
-- **underclock** (optional) → The clock speed of each machine in the row (Value in %: 0 - 100)
+- `number` 为一排的机器台数。
+- `machine type` 为机器类型。可用值包括 `Smelter`、`Constructor`、`Assembler`、`Foundry`、`Manufacturer`、`Refinery`、`Blender`、`Packager`、`Converter`、`ParticleAccelerator`、`QuantumEncoder`、`BiomassGenerator`、`CoalGenerator`、`FuelGenerator` 和 `NuclearReactor`。
+- `recipe` 为可选配方，例如 `IngotIron`、`IronPlate`、`Motor` 或 `Computer`。
+- `underclock` 为可选的降频百分比，必须大于 0 且小于 100。省略时使用 100%。
 
-You can chain multiple commands, separated by commas. Each creates a new row of machines:
+多排机器用英文逗号分隔。每组参数生成一排机器。
 
 ```bash
 /FactorySpawner {number 1} {machine type 1} {recipe 1}, {number 2} {machine type 2} {recipe 2}
@@ -76,23 +74,23 @@ You can chain multiple commands, separated by commas. Each creates a new row of 
 
 ---
 
-# Examples
+# 命令示例
 
-This spawns **2 Smelters** making Iron Ingots and **3 Constructors** making Iron Plates, all connected with belts and power:
+下面的命令创建 **2 台熔炉**生产铁锭，再用 **3 台构造器**生产铁板，自动连接传送带和电线。
 
 ```bash
 /FactorySpawner 2 Smelter IngotIron, 3 Constructor IronPlate
 ```
 
-Here is the config from the screenshot (without recipes).
+下面是截图用到的命令。机器组省略了配方参数。
 
 ```bash
 /FactorySpawner 12 Smelter, 10 Constructor, 5 Foundry, 10 Constructor, 4 Assembler, 3 Manufacturer
 ```
 
-## Production planner
+## 按产量规划工厂
 
-Use `plan` to preview inputs, outputs and estimated machine power. Use `build` to create the blueprint.
+用 `plan` 预览输入、输出和预计机器用电，用 `build` 生成蓝图。
 
 ```text
 /FactorySpawner plan IronPlateReinforced=5
@@ -103,49 +101,51 @@ Use `plan` to preview inputs, outputs and estimated machine power. Use `build` t
 /FactorySpawner build SpaceElevatorPart_12=10, vertical, maxHeight 1000, noFoundations
 ```
 
-Targets and interfaces use units/min for solid items or m³/min for fluids. Names can be localized display names or internal identifiers. For example, the AI Expansion Server can also be requested as `SpaceElevatorPart_12=1`. Use comma-separated settings:
+目标产量和接口流量均按分钟计算，固体用件/分钟，流体用 m³/分钟。物品可用当前游戏语言的显示名称或内部 ID，例如用 `SpaceElevatorPart_12=1` 生成每分钟生产 1 个 AI 拓展伺服器的蓝图。各设置用英文逗号分隔。
 
-- `import Item` uses an external supply of that item.
-- `recipe Item=RecipeName` selects a specific recipe for an item, including its original recipe.
-- `export Item` exports production of that item as a byproduct instead of using it inside the factory.
-- `floor RecipeName=3` sets the floor of a recipe.
-- `floorHeight 48` sets the minimum floor spacing in metres for a production plan. `beltTier 5` selects the belt and lift tier.
-- `minMaterials` measures the construction cost after routing each candidate and minimizes the total item count. Add an item, such as `minMaterials IronPlate`, to minimize its count first. `plan` reports the winning bill of materials and `build` saves that layout.
-- `compact` makes `build` favor a smaller ground footprint. It compares different row layouts and floor groupings while accounting for deck height and routing distance. Each layout uses the same recipes and target rates.
-- `vertical` compares different floor assignments, builds and measures the most promising candidates, and chooses a small ground footprint with logistics included. `maxHeight 1000` caps the complete blueprint at 1,000 metres. The default cap is 120 metres. `floorHeight` still controls minimum spacing between decks.
-- `portSide left` or `portSide right` groups external material inputs, outputs, and power on a single side. The default is right. This also works with explicit machine rows.
-- `maxFootprint 100x100` limits the finished blueprint to a shared width × length in metres, including belts, pipes, foundations, and the port platform. Production plans and explicit machine rows may spread across extra decks. Explicit floor assignments are preserved. `plan` measures the routed layout when a footprint limit is present.
-- `noFoundations` omits floor decks, the external port platform, and the roof. With foundations enabled, the port platform joins the ground deck and the roof covers the top deck. Both count toward the blueprint construction cost.
-- Add `noSigns` to `build` to skip all port signs and their construction materials. Material ports, the power pole and all connections are still included.
+- `import Item` 从外部供应指定物品。
+- `recipe Item=RecipeName` 为指定物品选择配方，可以选原版配方或替代配方。
+- `export Item` 将指定物品的副产量外送，供其他工厂使用。
+- `floor RecipeName=3` 把使用指定配方的机器安排到第 3 层。
+- `floorHeight 48` 将最小层距设为 48 米。`beltTier 5` 选择五级传送带和升降机。
+- `minMaterials` 比较各候选布局接好物流后的建材总件数，选择总件数最少的方案。`minMaterials IronPlate` 则优先比较铁板用量。用 `plan` 查看选中的材料清单，用 `build` 保存该布局。
+- `compact` 根据机器高度和物流走线比较不同排布和楼层分组，优先选用占地较小的布局。各候选布局按相同配方和目标产量计算。
+- `vertical` 测量多种楼层方案接好物流后的实际占地。可用 `maxHeight 1000` 将整张蓝图限高设为 1,000 米，默认上限为 120 米。`floorHeight` 仍用于控制最小层距。
+- `portSide left` 或 `portSide right` 将对外进料、出料和接电点集中到一侧，默认右侧。按台数指定机器时也可使用。
+- `maxFootprint 100x100` 将整张蓝图限制在 100 × 100 米内，传送带、管道、地基和接口平台都计入尺寸。按产量或按台数生成时，均可通过增加楼层满足尺寸限制，手动指定的楼层优先保留。加上尺寸限制后，`plan` 会测量接好物流的布局。
+- `noFoundations` 省略楼层地基、接口平台和屋顶。带地基时，接口平台与底层相连，屋顶覆盖顶层，平台和屋顶都计入建材。
+- `noSigns` 省略接口标牌和相应建材，保留物料接口、电线杆和各项连接。
 
-The planner defaults to unlocked recipes and shares upstream production between targets. It packs machine rows into parallel bands, groups machines taller than 12 m on one equipment floor, and rounds each deck spacing up to the next metre after leaving 1.5 m of clearance below the next foundation. An explicit `floor` assignment takes priority. Surplus byproducts get their own outlets. If a closed recycling loop cannot start with the available inputs, the planner reports the missing starter supply. Use `import` to feed that material from outside.
+规划器默认使用已解锁配方，多个产物可以共用上游产线。机器按排并列布置，高于 12 米的设备集中在设备层。规划带地基的楼层时，模组会在下一层地基下预留 1.5 米净空，并将层距向上取整到整米。手动指定的 `floor` 优先。多余副产物会安排独立出口。如果循环产线缺少启动物料，规划器会指出缺什么，可以用 `import` 从外部供应。
 
-Blueprints are named after their products and rates or machine rows, with a short suffix to distinguish configurations. The `plan` command previews the name. Add `, name Rotor factory` to either command form to choose a specific name. Generating the same name replaces that blueprint in the current game session. The blueprint description records external input, output and byproduct rates, plus estimated peak power use or rated generation with reference fuels. Regeneration updates this information and preserves user notes. After placing it, connect the material inputs and the external power pole. The default signs identify each port and mark the pole as `FACTORY POWER IN`. Solid inputs and outlets are arranged along the ground-level sides near their production rows. Pipe ports are grouped at the front in the default layout. In compact layouts, belt and pipe inputs share one side of the factory and outputs share the opposite side, with at least 5 metres between ports on either side. Supply liquids with enough pressure and keep product and byproduct outlets clear.
+蓝图名称取自目标产物和产量，或指定的机器排，末尾附有用于区分配置的短后缀。`plan` 可以预览名称。按产量或按台数生成时，都可以加 `, name Rotor factory` 自定义名称。在同一存档生成同名蓝图会覆盖原蓝图。
 
-### Alternate recipe presets
+蓝图说明会记录输入、成品与副产物的速率，以及预计峰值用电或额定发电量和参考燃料。重新生成时会更新这些信息，并保留手写备注。放置蓝图后，按标牌接入原料，并连接标记为 `FACTORY POWER IN` 的对外电线杆。对外输入和输出集中在 `portSide` 选择的一侧，分别成组。液体供应需有足够的扬程，并保持成品和副产物出口畅通。
 
-Add one or more presets to `plan` or `build`. They apply to requested products and their upstream ingredients, including in supermarket layouts.
+### 替代配方预设
 
-| Option | Recipes |
+可在 `plan` 或 `build` 中添加一个或多个预设。普通产线和超市蓝图都支持预设，覆盖目标成品及其上游物料。
+
+| 参数 | 配方 |
 | --- | --- |
-| `recommendedAlts` | Cast Screws, Solid Steel Ingot |
-| `pureAlts` | Pure Iron Ingot, Pure Copper Ingot, Steamed Copper Sheet, Wet Concrete, Pure Quartz Crystal, Pure Caterium Ingot |
-| `complexAlts` | Stitched Iron Plate, Iron Wire, Fused Quickwire, Coated Iron Plate, Coated Cable |
+| `recommendedAlts` | 铸铁螺丝、坚固钢锭 |
+| `pureAlts` | 高纯度铁锭、高纯度铜锭、热压铜板、塑性混凝土、纯石英晶体、高纯度钦金锭 |
+| `complexAlts` | 拼接铁板、铁制电线、熔合急速电线、镀层铁板、镀层电缆 |
 
-For each item, `recipe` takes precedence over `complexAlts`, followed by `pureAlts`, `recommendedAlts`, and the default recipe. Flag order is independent of priority. An explicit `recipe` can select the original recipe. `import` supplies an item externally. Unavailable preset recipes fall back to the next available choice. Add `allowLockedRecipes` to let selected presets and explicit `recipe` settings use locked recipes for the blueprint without unlocking them in the save.
+同一物品的配方按手动 `recipe`、`complexAlts`、`pureAlts`、`recommendedAlts`、默认配方的顺序选择。命令里各参数的书写顺序不影响优先级。手动指定原版配方可以覆盖预设。使用 `import` 的物品由外部供应。预设配方不可用时会按优先级尝试下一项。加上 `allowLockedRecipes` 后，手动指定和所选预设可使用尚未解锁的配方，存档里的解锁进度保持原样。
 
 ```text
 /FactorySpawner plan Cement=60, CopperSheet=30, pureAlts, recipe Cement=Concrete
 /FactorySpawner build IronScrew=60, IronPlateReinforced=10, recommendedAlts, pureAlts, complexAlts
 ```
 
-The preview lists the alternates selected for the plan. The saved blueprint description lists the alternate recipes actually installed on its machines, along with input rates such as the water required by `pureAlts`.
+预览会显示规划选中的替代配方。生成后，蓝图说明会列出实际装进机器的替代配方，以及外部输入速率，例如 `pureAlts` 带来的用水量。
 
-### Commands from files and local HTTP
+### 文件命令与本机 HTTP
 
-In a single-player save, put a UTF-8 text file containing one full command in FactoryGame's Saved/FactorySpawner/Commands folder and run /FactorySpawner run File.txt. Commands can span lines and may omit the /FactorySpawner prefix. Files are limited to 64 KiB.
+在单人存档中，把包含一条完整命令的 UTF-8 文本文件放入游戏的 `Saved/FactorySpawner/Commands` 目录，然后执行 `/FactorySpawner run File.txt`。文件中的命令可换行，也可省略 `/FactorySpawner` 前缀。文件上限为 64 KiB。
 
-The loopback API starts automatically when you load a single-player save. It uses port 8765 by default. Set -FactorySpawnerHttpPort=8766 to choose another port. Blueprint routes are removed when you leave the save. Send a JSON object with a command string to POST /blueprints. Poll GET /blueprints/status?id=... for the blueprint name, path, summaries or error. Preview jobs do not save a blueprint. See the PowerShell example in [the command reference](COMMANDS.zh-CN.md#文件命令与本机-http).
+载入单人存档时会自动开启仅供本机访问的 HTTP 接口，默认端口为 8765。可用 `-FactorySpawnerHttpPort=8766` 更换端口。退出存档后会关闭蓝图接口。向 `POST /blueprints` 发送包含命令字符串的 JSON 对象，再轮询 `GET /blueprints/status?id=...` 获取蓝图名称、路径、摘要或错误信息。预览任务只返回结果。PowerShell 示例见[中文命令手册](COMMANDS.zh-CN.md#文件命令与本机-http)。
 
 ## 超市蓝图
 
@@ -178,66 +178,59 @@ The loopback API starts automatically when you load a single-player save. It use
 
 用 `storage standard` 改用普通集装箱。可搭配 `maxFootprint 100x100`、`portSide left` 和 `noFoundations`。更多选项见[中文命令手册](COMMANDS.zh-CN.md#超市蓝图)。
 
-## Multi-floor Blueprints
+## 多层蓝图
 
-Add `floor=N` after a row's recipe and optional clock speed. Floors are numbered 1–8 and rows without a floor use floor 1.
+在一排机器的配方和可选降频参数之后加上 `floor=N`，楼层范围为 1–8。省略时放在第 1 层。
 
 ```text
 /FactorySpawner 2 Smelter IngotIron floor=1, 3 Constructor IronPlate floor=2, beltTier 3
 ```
 
-The rows on each floor share an 8 m foundation grid. For explicit machine-row commands, floors are 32 m apart by default. Add a comma-separated `floorHeight 48` setting to set the spacing in metres (16–64 m). Higher floors can be entered before lower floors when the recipe needs a downward conveyor.
+同一层的机器排共用 8 米地基网格。按台数生成时，默认层距为 32 米。可另加一组 `floorHeight 48` 来指定层距，取值范围为 16–64 米。需要让传送带向下输送时，可先填写高楼层的机器排。
 
-In a multi-floor blueprint, each identified solid ingredient can be connected to an unused matching output from the nearest earlier row. Each output serves one input. Horizontal belts link the layouts on the same floor and feed lift sections outside the platforms for cross-floor routes. Any unpaired or unidentified ports stay available for external connections.
+在多层蓝图中，每个识别出的固体物料入口会尝试连接前面最近一排中尚未占用的同种物料出口。每个出口服务一个入口。同层的机器排用水平传送带连接，跨层运输则经过平台外侧的升降机。未匹配或识别的接口保留给外部连接。
 
-Coal, fuel and nuclear generator rows share ground-level fluid inlets where capacity permits. Each coal row has a sign at its belt inlet showing its full-load coal demand. Add `noSigns` to omit port signs without removing connections. Use `fuel RocketFuel` (or `Fuel`, `Turbofuel`, `LiquidBiofuel`, `IonizedFuel`) to size fuel generator feeds. Rising liquid routes, including those in production blueprints, can add wired pumps; gas needs none. See the port labels and blueprint description for supply rates and startup requirements.
+管道容量允许时，燃煤、燃油和核电机组会共用底层流体入口。每排燃煤发电机的进料口有标牌，注明满载煤耗。加 `noSigns` 可省略标牌并保留连接。用 `fuel RocketFuel` 指定燃油发电机的供料类型，也可选择 `Fuel`、`Turbofuel`、`LiquidBiofuel` 或 `IonizedFuel`。液体管道向上时，模组会按需加装并接好增压泵，这也适用于普通生产蓝图。气体可以直接沿管道输送。供料速率和启动要求见接口标牌与蓝图说明。
 
-## Automatic Tier Selection
+## 传送带和管道等级
 
-The mod **automatically detects and uses your highest unlocked belt and pipeline tiers**!
+模组会自动使用当前存档已解锁的最高传送带和管道等级。
 
-- 🔄 **Belts**: Uses Mk1-Mk6 based on what you've unlocked
-- 💧 **Pipelines**: Automatically uses Mk2 pipelines if available
+- 传送带和升降机支持 Mk.1–Mk.6。
+- 解锁二级管道后，会自动使用二级管道。
 
-You can also override the belt tier:
+可以手动指定传送带等级。
 
 ```bash
 /FactorySpawner 2 Smelter IngotIron, 3 Constructor IronPlate, beltTier 3
 ```
 
-This forces the mod to use **Mk3 belts** instead of auto-detection.
+这条命令会使用 **三级传送带**。
 
 ---
 
-# ⚡ Automatically Generate Commands
+# 在线生成命令
 
-👉 [**Open Satisfactory Planner**](https://uniquesimon.github.io/satisfactory-planner/)
+打开[《幸福工厂》在线规划器](https://uniquesimon.github.io/satisfactory-planner/)，设计产线并生成可粘贴到游戏里的命令。
 
-With this tool you can **plan your factories online** and instantly generate a **config command string**.  
-No manual typing required — just:
+1. 在规划器中布置你的产线。
+2. 将生成的命令复制到剪贴板。
+3. 在游戏内聊天框按 `Ctrl + V` 粘贴并执行。
 
-1. Design your factory setup in the planner.  
-2. Copy the generated config string to your clipboard.  
-3. Paste it directly into the in-game chat (`Ctrl + V`).  
+# 卸载模组
 
-Your factory will be ready in seconds! 🚀
+已放置的建筑都使用原版建筑类，卸载模组后仍会保留。
 
-# Safe to Uninstall
+# 已知问题
 
-All placed buildables are just **vanilla ones**, so you can safely uninstall the mod at any time.
+- 模组可能生成含有尚未解锁机器的蓝图。
 
-# Known Issues
-
-- You can spawn machines that have not yet been unlocked.
-
-# Feedback on Discord
+# Discord 反馈
 
 <https://discord.gg/Yzgw9yQK>
 
-# 💛 Donation
+# 赞助
 
-Your support means a lot and helps me keep creating awesome stuff for *Satisfactory*!
+如果你喜欢这个模组，欢迎自愿支持原作者继续为《幸福工厂》开发工具。
 
-☕ [Donate via PayPal](https://www.paypal.com/donate/?hosted_button_id=883ATSZP7JLPS)
-
-Totally optional — but very appreciated!
+[通过 PayPal 赞助原作者](https://www.paypal.com/donate/?hosted_button_id=883ATSZP7JLPS)
