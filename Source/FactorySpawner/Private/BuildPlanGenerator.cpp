@@ -1,9 +1,11 @@
 #include "BuildPlanGenerator.h"
+#include "BlueprintIcon.h"
 #include "FactorySpawner.h"
 #include "BuildableCache.h"
 #include "ProductionPlan.h"
 #include "Misc/ScopeExit.h"
 #include "FGBlueprintSubsystem.h"
+#include "FGIconDatabaseSubsystem.h"
 #include "FGObjectReference.h"
 #include "HAL/IConsoleManager.h"
 #include "Buildables/FGBuildableManufacturer.h"
@@ -177,10 +179,9 @@ namespace
 
 } // namespace
 
-FBuildPlanGenerator::FBuildPlanGenerator(UWorld* InWorld, UBuildableCache* InCache)
+FBuildPlanGenerator::FBuildPlanGenerator(UWorld* InWorld, UBuildableCache* InCache, const FBlueprintIcon* InIconOverride)
+    : World(InWorld), Cache(InCache), IconOverride(InIconOverride)
 {
-    World = InWorld;
-    Cache = InCache;
     AFGPlayerController* PC = Cast<AFGPlayerController>(World->GetFirstPlayerController());
     if (PC)
     {
@@ -245,7 +246,7 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
     for (int32 Index = 0; Index < Candidates.Num(); ++Index)
     {
         const FLayoutCandidate& Candidate = Candidates[Index];
-        FBuildPlanGenerator Trial(World, Cache);
+        FBuildPlanGenerator Trial(World, Cache, nullptr);
         Trial.Production = Production;
         Trial.bCompact = bCompact;
         Trial.bNoFoundations = bNoFoundations;
@@ -508,11 +509,14 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         return true;
 
     FBlueprintRecord Record;
-    if (UFGBlueprintDescriptor* ExistingDescriptor =
-            BlueprintSubsystem->GetBlueprintDescriptorByNameString(Command.BlueprintName))
+    UFGBlueprintDescriptor* ExistingDescriptor = BlueprintSubsystem->GetBlueprintDescriptorByNameString(Command.BlueprintName);
+    if (ExistingDescriptor)
     {
         BlueprintSubsystem->GetBlueprintRecordForDescriptor(ExistingDescriptor, Record);
         Record.BlueprintName = ExistingDescriptor->GetBlueprintNameAsString();
+        Record.Color = ExistingDescriptor->GetColorOnInstance();
+        if (const auto* Database = AFGIconDatabaseSubsystem::Get(World); Database && ExistingDescriptor->GetIconID() != INDEX_NONE)
+            Record.IconID = Database->ResolveLocalIconId(ExistingDescriptor->GetIconID());
     }
     else
     {
@@ -520,7 +524,40 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         Record.Color = FLinearColor::White;
     }
 
-    Record.BlueprintDescription = DescribeBlueprint(Command, Rows, Record.BlueprintDescription);
+    TSubclassOf<UFGItemDescriptor> SingleProduct;
+    Record.BlueprintDescription = DescribeBlueprint(Command, Rows, Record.BlueprintDescription, SingleProduct);
+    if (IconOverride)
+    {
+        Record.IconID = IconOverride->Id;
+        Record.Color = IconOverride->Color.Get(Record.Color);
+    }
+    else if (Record.IconID.IconID == INDEX_NONE)
+    {
+        FBlueprintIcon Icon;
+        if (Production && Production->Storage)
+        {
+            Icon = GetBlueprintBuildingIcon(World, Cache, Production->Storage.GetValue());
+            if (Icon.Id.IconID == INDEX_NONE)
+            {
+                FString Error;
+                FBlueprintIcon Fallback;
+                if (ResolveBlueprintIcon(World, Cache, TEXT("IronPlate"), Fallback, Error))
+                    Icon.Id = Fallback.Id;
+            }
+        }
+        else if (const auto* Generator = Command.Rows.FindByPredicate([](const FFactoryCommandToken& Row)
+        {
+            return Row.MachineType == EBuildable::BiomassGenerator || Row.MachineType == EBuildable::CoalGenerator ||
+                Row.MachineType == EBuildable::FuelGenerator || Row.MachineType == EBuildable::NuclearReactor;
+        }))
+            Icon = GetBlueprintBuildingIcon(World, Cache, Generator->MachineType);
+        else if (SingleProduct)
+            Icon.Id = GetBlueprintItemIcon(World, SingleProduct);
+
+        Record.IconID = Icon.Id;
+        if (!ExistingDescriptor)
+            Record.Color = Icon.Color.Get(Record.Color);
+    }
 
     const FBlueprintHeader Header =
         BlueprintSubsystem->WriteBlueprintToArchive(Record, Origin, BuildablesForBlueprint, Dimensions);
@@ -530,10 +567,9 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         return false;
     }
 
-    BlueprintSubsystem->RefreshBlueprintsAndDescriptors();
-    if (!BlueprintSubsystem->GetBlueprintDescriptorByNameString(Record.BlueprintName))
+    if (!RefreshBlueprintAppearance(*BlueprintSubsystem, Record))
     {
-        OutError = FString::Printf(TEXT("Blueprint '%s' was not found after saving"), *Record.BlueprintName);
+        OutError = FString::Printf(TEXT("Blueprint '%s' was saved, but its displayed icon did not update"), *Record.BlueprintName);
         return false;
     }
     return true;

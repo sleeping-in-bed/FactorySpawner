@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "BlueprintNaming.h"
+#include "BlueprintIcon.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFactorySpawnerFloorsTest, "FactorySpawner.Command.Floors",
@@ -113,6 +114,36 @@ bool FFactorySpawnerBlueprintNaming::RunTest(const FString&)
                  MakeAutomaticBlueprintName(Label, TEXT("Rotor=10, compact")), Normal);
     const FString LongLabel = FString::ChrN(150, TEXT('A'));
     TestEqual(TEXT("Long label is capped"), MakeAutomaticBlueprintName(LongLabel, Input).Len(), 80);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFactorySpawnerBlueprintIconOption, "FactorySpawner.Command.BlueprintIconOption",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFactorySpawnerBlueprintIconOption::RunTest(const FString&)
+{
+    FString Command = TEXT("build Rotor=10, icon IronPlate, compact");
+    FString Icon;
+    FString Error;
+    TestTrue(TEXT("Extract production icon override"), ExtractBlueprintIcon(Command, Icon, Error));
+    TestEqual(TEXT("Capture icon ID"), Icon, FString(TEXT("IronPlate")));
+    TestEqual(TEXT("Icon override leaves the layout and its name hash intact"), Command,
+              FString(TEXT("build Rotor=10, compact")));
+
+    Command = TEXT("1 CoalGenerator, icon Industrial Storage Container");
+    Icon.Reset();
+    TestTrue(TEXT("Extract manual row icon"), ExtractBlueprintIcon(Command, Icon, Error));
+    TestEqual(TEXT("Capture icon display name"), Icon, FString(TEXT("Industrial Storage Container")));
+    TestEqual(TEXT("Preserve the machine row"), Command, FString(TEXT("1 CoalGenerator")));
+
+    for (const TCHAR* Invalid : {TEXT("build Rotor=10, icon"), TEXT("build Rotor=10, icon Rotor, icon IronPlate")})
+    {
+        Command = Invalid;
+        Icon.Reset();
+        Error.Reset();
+        TestFalse(Invalid, ExtractBlueprintIcon(Command, Icon, Error));
+        TestFalse(TEXT("Invalid icon has an error"), Error.IsEmpty());
+    }
     return true;
 }
 

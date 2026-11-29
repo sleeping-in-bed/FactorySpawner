@@ -76,7 +76,8 @@ namespace
 }
 
 FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows,
-                                               const FString& PreviousDescription) const
+                                               const FString& PreviousDescription,
+                                               TSubclassOf<UFGItemDescriptor>& SingleProduct) const
 {
     const bool bChinese = FInternationalization::Get().GetCurrentLanguage()->GetName().StartsWith(TEXT("zh"));
     FMaterialRates Inputs;
@@ -144,6 +145,9 @@ FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, c
             }
         }
     }
+
+    if (Outputs.Num() == 1)
+        SingleProduct = Outputs.CreateConstIterator().Key();
 
     TMap<UClass*, TSubclassOf<UFGItemDescriptor>> FuelByGenerator;
     for (const auto* Buildable : BuildablesForBlueprint)

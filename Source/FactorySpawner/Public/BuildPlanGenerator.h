@@ -12,6 +12,7 @@ struct FItemAmount;
 class AFGCharacterPlayer;
 class UFGManufacturerClipboardRCO;
 struct FProductionPlan;
+struct FBlueprintIcon;
 struct FProductionRow;
 class UFGPowerConnectionComponent;
 class UFGPipeConnectionComponent;
@@ -77,7 +78,7 @@ inline FMachineConfig MakeMachineConfig(int32 Width, int32 Length,
 class FBuildPlanGenerator
 {
   public:
-    explicit FBuildPlanGenerator(UWorld* InWorld, UBuildableCache* InCache);
+    FBuildPlanGenerator(UWorld* InWorld, UBuildableCache* InCache, const FBlueprintIcon* InIconOverride);
 
     bool Generate(const FFactoryCommand& Command, FString& OutError, const FProductionPlan* Plan = nullptr,
                   bool bSave = true);
@@ -232,7 +233,7 @@ class FBuildPlanGenerator
     bool BuildPortPlatform(FString& OutError);
     bool BuildRoof(FString& OutError);
     FString DescribeBlueprint(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows,
-                              const FString& PreviousDescription) const;
+                             const FString& PreviousDescription, TSubclassOf<UFGItemDescriptor>& SingleProduct) const;
     bool BuildProductionLogistics(const FProductionPlan& Plan, FString& OutError);
     bool PrepareSupermarket(FString& OutError);
     bool BuildSupermarketStorage(FString& OutError);
@@ -270,6 +271,7 @@ class FBuildPlanGenerator
     // Core references
     UWorld* World;
     UBuildableCache* Cache;
+    const FBlueprintIcon* IconOverride;
     AFGCharacterPlayer* Player = nullptr;
     UFGManufacturerClipboardRCO* RCO = nullptr;
 

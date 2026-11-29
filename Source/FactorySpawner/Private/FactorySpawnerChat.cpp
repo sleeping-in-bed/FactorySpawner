@@ -1,7 +1,9 @@
 #include "FactorySpawnerChat.h"
 #include "BlueprintCommandFile.h"
 #include "BlueprintHttpServer.h"
+#include "BlueprintIcon.h"
 #include "FGBlueprintSubsystem.h"
+#include "FGIconDatabaseSubsystem.h"
 #include "Misc/Paths.h"
 #include "FGRecipe.h"
 #include "Equipment/FGBuildGun.h"
@@ -63,7 +65,9 @@ AFactorySpawnerChat::AFactorySpawnerChat()
                                   "[beltTier N], [floorHeight metres], [fuel FuelName], [noFoundations] or /FactorySpawner plan|build Item=rate, "
                                   "[compact], [vertical], [maxHeight metres], [noFoundations], [noSigns], "
                                   "[minMaterials [Item]]. "
-                                  "Either form accepts , name Blueprint Name. Use /FactorySpawner run File.txt for a command file."));
+                                  "Either form accepts , name Blueprint Name and , icon IronPlate. "
+                                  "Use /FactorySpawner setIcon IronPlate, name Blueprint Name to edit an existing icon, "
+                                  "or /FactorySpawner run File.txt for a command file."));
 }
 
 EExecutionStatus AFactorySpawnerChat::ExecuteCommand_Implementation(UCommandSender* Sender,
@@ -128,6 +132,72 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
     FFactoryCommand Command;
     FString CustomName;
     if (!ExtractBlueprintName(Joined, CustomName, Error))
+    {
+        Reply(Error, FLinearColor::Red);
+        return EExecutionStatus::BAD_ARGUMENTS;
+    }
+
+    if (Joined.Equals(TEXT("setIcon"), ESearchCase::IgnoreCase) ||
+        Joined.StartsWith(TEXT("setIcon "), ESearchCase::IgnoreCase))
+    {
+        const FString IconName = Joined.Mid(7).TrimStartAndEnd();
+        if (IconName.IsEmpty() || IconName.Contains(TEXT(",")) || CustomName.IsEmpty())
+        {
+            Error = TEXT("Use setIcon IronPlate, name Blueprint Name.");
+            Reply(Error, FLinearColor::Red);
+            return EExecutionStatus::BAD_ARGUMENTS;
+        }
+        auto* Descriptor = Blueprints->GetBlueprintDescriptorByNameString(CustomName);
+        if (!Descriptor)
+        {
+            Error = FString::Printf(TEXT("Blueprint '%s' was not found in this session."), *CustomName);
+            Reply(Error, FLinearColor::Red);
+            return EExecutionStatus::UNCOMPLETED;
+        }
+        FBlueprintIcon Icon;
+        if (!ResolveBlueprintIcon(World, BuildableCache, IconName, Icon, Error))
+        {
+            Reply(Error, FLinearColor::Red);
+            return EExecutionStatus::BAD_ARGUMENTS;
+        }
+
+        FBlueprintRecord Record;
+        Blueprints->GetBlueprintRecordForDescriptor(Descriptor, Record);
+        Record.IconID = Icon.Id;
+        Record.Color = Icon.Color.Get(Descriptor->GetColorOnInstance());
+        const int32 Id = AFGIconDatabaseSubsystem::Get(World)->ResolvePersistentGlobalIconId(Icon.Id);
+        const bool bAlreadySet = Descriptor->GetIconID() == Id && Descriptor->GetColorOnInstance() == Record.Color;
+        if (!bAlreadySet)
+        {
+            if (!Blueprints->WriteBlueprintConfigToDisk(Record))
+            {
+                Error = FString::Printf(TEXT("Could not save the icon for blueprint '%s'."), *Record.BlueprintName);
+                Reply(Error, FLinearColor::Red);
+                return EExecutionStatus::UNCOMPLETED;
+            }
+            if (!RefreshBlueprintAppearance(*Blueprints, Record))
+            {
+                Error = FString::Printf(TEXT("Blueprint '%s' icon was saved, but the displayed icon did not update."),
+                                        *Record.BlueprintName);
+                Reply(Error, FLinearColor::Red);
+                return EExecutionStatus::UNCOMPLETED;
+            }
+        }
+
+        Result.Name = Record.BlueprintName;
+        Result.Path = FPaths::ConvertRelativePathToFull(
+            FPaths::Combine(Blueprints->GetSessionBlueprintPath(), Result.Name + TEXT(".sbpcfg")));
+        Result.Summary = FString::Printf(TEXT("Blueprint icon %s: %s (%s)"),
+            bAlreadySet ? TEXT("already set") : TEXT("updated"), *Result.Name, *IconName);
+        UE_LOG(LogFactorySpawner, Display, TEXT("%s"), *Result.Summary);
+        Reply(Result.Summary, FLinearColor::Green);
+        return EExecutionStatus::COMPLETED;
+    }
+
+    FString IconName;
+    FBlueprintIcon Icon;
+    if (!ExtractBlueprintIcon(Joined, IconName, Error) ||
+        (!IconName.IsEmpty() && !ResolveBlueprintIcon(World, BuildableCache, IconName, Icon, Error)))
     {
         Reply(Error, FLinearColor::Red);
         return EExecutionStatus::BAD_ARGUMENTS;
@@ -217,7 +287,7 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
 
     if (Plan.bMinimizeMaterials)
         Reply(TEXT("Comparing construction materials for candidate layouts..."), FLinearColor::Gray);
-    FBuildPlanGenerator Generator(World, BuildableCache);
+    FBuildPlanGenerator Generator(World, BuildableCache, IconName.IsEmpty() ? nullptr : &Icon);
     if (!Generator.Generate(Command, Error, bProduction ? &Plan : nullptr, !Result.bPreview))
     {
         UE_LOG(LogFactorySpawner, Warning, TEXT("%s"), *Error);
