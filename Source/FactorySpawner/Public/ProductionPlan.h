@@ -30,6 +30,7 @@ struct FProductionRequest
     bool bSupermarket = false;
     TSet<FString> Imports;
     TSet<FString> ExportByproducts;
+    TSet<FString> SinkByproducts;
     TMap<FString, FString> RecipeChoices;
     TMap<FString, FString> PresetRecipeChoices;
     TMap<FString, int32> Floors;
@@ -46,6 +47,7 @@ struct FProductionRequest
     bool bNoValves = false;
     bool bBurnFuel = false;
     bool bBurnResidualFuel = false;
+    bool bSinkResidueAsCoke = false;
     bool bAllowLockedRecipes = false;
     bool bRecommendedAlts = false;
     bool bPureAlts = false;
@@ -66,6 +68,7 @@ struct FProductionRow
     int32 Line = INDEX_NONE;
     TArray<FProductionAmount> Inputs;
     TArray<FProductionAmount> Outputs;
+    bool bResourceSink = false;
 };
 
 struct FSupermarketLine
@@ -91,9 +94,11 @@ struct FProductionPlan
     TMap<FString, double> Imports;
     TMap<FString, double> Exports;
     double BeltCapacity = 60;
+    TMap<FString, double> SunkByproducts;
     double PipeCapacity = 300;
     double PeakPowerMW = 0;
     double ResidueToBurn = 0;
+    double ResidueToCoke = 0;
     double InternalFuelRate = 0;
     double FuelLimitedPowerMW = 0;
     TOptional<int32> MaxHeightMeters;

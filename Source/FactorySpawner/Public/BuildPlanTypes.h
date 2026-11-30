@@ -40,6 +40,7 @@ enum class EBuildable : uint8
     StorageSign,
     StorageStandard,
     StorageIndustrial,
+    ResourceSink,
 
     // Transport
     Belt,

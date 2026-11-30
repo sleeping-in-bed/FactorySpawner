@@ -5,6 +5,7 @@
 #include "Buildables/FGBuildableManufacturerVariablePower.h"
 #include "FGRecipe.h"
 #include "FGRecipeManager.h"
+#include "FGResourceSinkSubsystem.h"
 #include "Internationalization/Culture.h"
 #include "Internationalization/Internationalization.h"
 #include "Resources/FGResourceDescriptor.h"
@@ -259,6 +260,26 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
         else if (Group.RemoveFromStart(TEXT("export "), ESearchCase::IgnoreCase))
         {
             Out.ExportByproducts.Add(Group.TrimStartAndEnd());
+        }
+        else if (Group.RemoveFromStart(TEXT("sink "), ESearchCase::IgnoreCase))
+        {
+            Group.TrimStartAndEndInline();
+            if (Group.Equals(TEXT("HeavyOilResidue as PetroleumCoke"), ESearchCase::IgnoreCase))
+            {
+                if (Out.bSinkResidueAsCoke)
+                {
+                    Error = TEXT("Specify sink HeavyOilResidue as PetroleumCoke once.");
+                    return false;
+                }
+                Out.bSinkResidueAsCoke = true;
+            }
+            else if (Group.Contains(TEXT(" as ")) || Group.IsEmpty() || Out.SinkByproducts.Contains(Group))
+            {
+                Error = TEXT("Use sink Item once per material or sink HeavyOilResidue as PetroleumCoke.");
+                return false;
+            }
+            else
+                Out.SinkByproducts.Add(Group);
         }
         else if (Group.Equals(TEXT("minMaterials"), ESearchCase::IgnoreCase) ||
                  Group.StartsWith(TEXT("minMaterials "), ESearchCase::IgnoreCase))
@@ -710,6 +731,27 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     if (!ResolveItems(Request.Imports, Resolved.Imports) ||
         !ResolveItems(Request.ExportByproducts, Resolved.ExportByproducts))
         return false;
+    if (!ResolveItems(Request.SinkByproducts, Resolved.SinkByproducts))
+        return false;
+    const FString Residue = TEXT("Desc_HeavyOilResidue_C");
+    const FString Coke = TEXT("Desc_PetroleumCoke_C");
+    if (Request.bSinkResidueAsCoke && (Request.bBurnResidualFuel || Resolved.ExportByproducts.Contains(Residue) ||
+                                       Resolved.ExportByproducts.Contains(Coke)))
+    {
+        Error = TEXT("Choose a single treatment for surplus heavy oil residue and its coke: sink, export, or burnResidualFuel.");
+        return false;
+    }
+    auto* SinkSubsystem = AFGResourceSinkSubsystem::Get(World);
+    for (const FString& Item : Resolved.SinkByproducts)
+    {
+        const auto Descriptor = Plan.Items.FindChecked(Item);
+        if (Resolved.ExportByproducts.Contains(Item) || UFGItemDescriptor::GetForm(Descriptor) != EResourceForm::RF_SOLID ||
+            !SinkSubsystem || SinkSubsystem->GetResourceSinkPointsForItem(Descriptor) <= 0)
+        {
+            Error = FString::Printf(TEXT("Cannot sink %s. Select a sinkable solid without an explicit export, or convert heavy oil residue to coke."), *Item);
+            return false;
+        }
+    }
     const FString Fuel = TEXT("Desc_LiquidFuel_C");
     if (Request.bBurnFuel && (Resolved.Imports.Contains(Fuel) || Resolved.ExportByproducts.Contains(Fuel)))
     {
@@ -744,6 +786,72 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     TargetIds.Sort();
 
     TArray<FProductionOrder> Orders;
+    struct FResourceSinkDemand
+    {
+        FString Item;
+        double Rate;
+        int32 Line;
+    };
+    TArray<FResourceSinkDemand> SinkDemands;
+    const auto RouteDiscardedProducts = [&](const FProductionRequest& LineRequest, TArray<FProductionOrder>& LineOrders,
+                                             TMap<FString, double>& Outputs, int32 Line)
+    {
+        const auto TakeSurplus = [&](const FString& Item)
+        {
+            const double Surplus = Outputs.FindRef(Item) - LineRequest.Targets.FindRef(Item);
+            if (Surplus > Epsilon)
+            {
+                const double Kept = Outputs.FindChecked(Item) - Surplus;
+                if (Kept > Epsilon)
+                    Outputs.FindChecked(Item) = Kept;
+                else
+                    Outputs.Remove(Item);
+            }
+            return FMath::Max(0.0, Surplus);
+        };
+        const auto SinkMaterial = [&](const FString& Item, double Rate)
+        {
+            if (Rate > Epsilon)
+            {
+                SinkDemands.Add({Item, Rate, Line});
+                Plan.SunkByproducts.FindOrAdd(Item) += Rate;
+            }
+        };
+        double CokeRate = 0;
+        if (Request.bSinkResidueAsCoke)
+        {
+            const double ResidueRate = TakeSurplus(Residue);
+            if (ResidueRate > Epsilon)
+            {
+                const int32 Index = Recipes.IndexOfByPredicate([&](const FProductionRecipe& Recipe)
+                {
+                    return Recipe.Id == TEXT("Recipe_PetroleumCoke_C") && RateOf(Recipe.Inputs, Residue) > Epsilon &&
+                        RateOf(Recipe.Outputs, Coke) > Epsilon;
+                });
+                if (Index == INDEX_NONE)
+                {
+                    Error = TEXT("Unlock Petroleum Coke to sink surplus heavy oil residue.");
+                    return false;
+                }
+                const auto& Recipe = Recipes[Index];
+                const double Potential = ResidueRate / RateOf(Recipe.Inputs, Residue);
+                const int32* Floor = Resolved.Floors.Find(Recipe.Id);
+                LineOrders.Add({Index, Potential, Floor ? *Floor : 1, Line});
+                Plan.ResidueToCoke += ResidueRate;
+                CokeRate = Potential * RateOf(Recipe.Outputs, Coke);
+            }
+        }
+        auto Materials = Resolved.SinkByproducts.Array();
+        if (CokeRate > Epsilon)
+            Materials.AddUnique(Coke);
+        Materials.Sort();
+        for (const FString& Item : Materials)
+        {
+            const double NetSurplus = Resolved.SinkByproducts.Contains(Item) ? TakeSurplus(Item) : 0.0;
+            SinkMaterial(Item, NetSurplus + (Item == Coke ? CokeRate : 0.0));
+        }
+        return true;
+    };
     if (Request.bSupermarket)
     {
         Plan.Storage = Request.Storage.Get(EBuildable::StorageIndustrial);
@@ -762,6 +870,8 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             TMap<FString, double> Outputs;
             auto& Line = Plan.SupermarketLines.Add_GetRef({Id, Target});
             if (!SolveProduction(Recipes, RawResources, LineRequest, LineOrders, Line.Imports, Outputs, Error))
+                return false;
+            if (!RouteDiscardedProducts(LineRequest, LineOrders, Outputs, Plan.SupermarketLines.Num() - 1))
                 return false;
             for (auto& Order : LineOrders)
             {
@@ -802,10 +912,17 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     }
     else if (!SolveProduction(Recipes, RawResources, Resolved, Orders, Plan.Imports, Plan.Exports, Error))
         return false;
+    else if (!RouteDiscardedProducts(Resolved, Orders, Plan.Exports, INDEX_NONE))
+        return false;
+
+    if (Request.bSinkResidueAsCoke && Plan.ResidueToCoke <= Epsilon)
+    {
+        Error = TEXT("sink HeavyOilResidue as PetroleumCoke requires surplus heavy oil residue.");
+        return false;
+    }
 
     if (Request.bBurnResidualFuel)
     {
-        const FString Residue = TEXT("Desc_HeavyOilResidue_C");
         const FString ResidualFuel = TEXT("Recipe_ResidualFuel_C");
         for (const FString& Fluid : {Residue, Fuel})
         {
@@ -963,6 +1080,31 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         Plan.Rows.AddDefaulted();
         Remaining -= Row.Count;
     }
+    if (!SinkDemands.IsEmpty())
+    {
+        const auto SinkClass = Cache->GetBuildableClass<AFGBuildableFactory>(EBuildable::ResourceSink);
+        if (!SinkClass || !Available.ContainsByPredicate([](const auto& Class)
+            { return GetNameSafe(Class.Get()) == TEXT("Recipe_ResourceSink_C"); }))
+        {
+            Error = TEXT("Unlock the AWESOME Sink to dispose of surplus items inside the blueprint.");
+            return false;
+        }
+        const double Power = SinkClass.GetDefaultObject()->GetDefaultProducingPowerConsumption();
+        for (const FResourceSinkDemand& Demand : SinkDemands)
+        {
+            for (double Remaining = Demand.Rate; Remaining > Epsilon; Remaining -= Plan.BeltCapacity)
+            {
+                auto& Row = Command.Rows.AddDefaulted_GetRef();
+                Row.Count = 1;
+                Row.MachineType = EBuildable::ResourceSink;
+                auto& Flow = Plan.Rows.AddDefaulted_GetRef();
+                Flow.Line = Demand.Line;
+                Flow.bResourceSink = true;
+                Flow.Inputs.Add({Demand.Item, FMath::Min(Remaining, Plan.BeltCapacity)});
+                Plan.PeakPowerMW += Power;
+            }
+        }
+    }
     return true;
 }
 
@@ -1017,6 +1159,11 @@ FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan
         }
         return FString::Join(Lines, TEXT(", "));
     };
+    FString SinkSummary;
+    if (!Plan.SunkByproducts.IsEmpty())
+        SinkSummary += TEXT("\nInternal AWESOME Sink: ") + DescribeRates(Plan.SunkByproducts);
+    if (Plan.ResidueToCoke > Epsilon)
+        SinkSummary += FString::Printf(TEXT("\nHeavy oil residue converted to petroleum coke: %.2f m3/min"), Plan.ResidueToCoke);
     if (Plan.Storage)
     {
         TArray<double> Refill;
@@ -1065,7 +1212,7 @@ FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan
                                            *FString::Join(Lines, TEXT(", ")));
         if (!Plan.Exports.IsEmpty())
             Summary += TEXT("\nByproduct exports: ") + DescribeRates(Plan.Exports);
-        return Summary + AlternateSummary;
+        return Summary + SinkSummary + AlternateSummary;
     }
     FString Summary = FString::Printf(TEXT("%d machines, estimated machine peak %.0f MW\nInputs: %s\nOutputs: %s"),
                                      Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Plan.Exports));
@@ -1074,5 +1221,5 @@ FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan
     if (Plan.InternalFuelRate > 0)
         Summary += FString::Printf(TEXT("\nInternal fuel: %.2f m3/min for up to %.0f MW"),
                                    Plan.InternalFuelRate, Plan.FuelLimitedPowerMW);
-    return Summary + AlternateSummary;
+    return Summary + SinkSummary + AlternateSummary;
 }

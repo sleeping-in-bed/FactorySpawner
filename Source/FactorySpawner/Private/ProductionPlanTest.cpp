@@ -47,6 +47,13 @@ bool FFactorySpawnerProductionParser::RunTest(const FString&)
     TestTrue(TEXT("Locked recipes require opt-in"), Request.bAllowLockedRecipes);
     TestEqual(TEXT("Preserve the manual base recipe"), Request.RecipeChoices.FindRef(TEXT("Cement")), FString(TEXT("Concrete")));
     TestFalse(TEXT("Reject duplicate preset"), ParseProductionRequest(TEXT("plan Cable=10, complexAlts, COMPLEXALTS"), Request, Error));
+    if (!TestTrue(TEXT("Accept several surplus routes"), ParseProductionRequest(TEXT("build CopperSheet=30, "
+                                             "sink PolymerResin, sink Silica, sink HeavyOilResidue as PetroleumCoke"), Request, Error)))
+        return false;
+    TestTrue(TEXT("Keep both solid selections"), Request.SinkByproducts.Num() == 2 &&
+             Request.SinkByproducts.Contains(TEXT("PolymerResin")) && Request.SinkByproducts.Contains(TEXT("Silica")));
+    TestTrue(TEXT("Petroleum coke conversion requested"), Request.bSinkResidueAsCoke);
+    TestFalse(TEXT("Reject duplicate sink selection"), ParseProductionRequest(TEXT("plan Cable=10, sink Silica, sink Silica"), Request, Error));
     if (!TestTrue(TEXT("Compact build without foundations or signs"),
                   ParseProductionRequest(TEXT("build Motor=10, CoMpAcT, noFoundations, NoSiGnS"), Request, Error)))
         return false;

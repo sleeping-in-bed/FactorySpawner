@@ -1,6 +1,6 @@
 # Factory Spawner 命令手册与物品对照
 
-适用版本为 Factory Spawner 2.13.1 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
+适用版本为 Factory Spawner 2.14.0 和《幸福工厂》1.2.6（构建 520140）。把命令粘贴到游戏聊天框执行。各参数组用英文逗号分隔。
 
 - [按产量生成生产线](#按产量生成生产线)
 - [替代配方预设](#替代配方预设)
@@ -46,6 +46,8 @@
 | `noValves` | 省略分流管路的限流阀，保留管路、接头和需要的增压泵。支路不再单独限流。 |
 | `burnFuel` | 将产线生成的普通燃料接入自动配置的燃油发电机。用 `LiquidFuel=640` 指定要生产并内用的燃料量，未消耗的其他副产物仍会安排出口。需要解锁燃油发电机。 |
 | `burnResidualFuel` | 把产线剩余的重油残渣用「残渣燃料油」制成燃料，自动接入足够数量的燃油发电机。需要解锁该配方和燃油发电机。 |
+| `sink PolymerResin` | 把厂内余下的可回收固体送入蓝图里的 AWESOME 回收器。可写多个 `sink`，同一物品应选择回收或外送。 |
+| `sink HeavyOilResidue as PetroleumCoke` | 把剩余的重油残渣转成石油焦后回收，需要解锁石油焦配方和 AWESOME 回收器。 |
 
 ~~~
 /FactorySpawner build Rotor=10, recipe Rotor=Rotor, floor Rotor=2

@@ -612,6 +612,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         bool bExternal = false;
         TArray<int32> Edges;
         int32 Line = INDEX_NONE;
+        bool bResourceSink = false;
     };
     struct FEdge
     {
@@ -685,11 +686,11 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                     }
                     if (!Port)
                         return false;
-                    const auto& Products = Row.Recipe.GetDefaultObject()->GetProducts();
                     const bool bExportOnly = !bInput && Plan.ExportByproducts.Contains(Material) &&
-                        Products[0].ItemClass != Item;
+                        Row.Recipe.GetDefaultObject()->GetProducts()[0].ItemClass != Item;
                     auto& Endpoint = (bInput ? Sinks : Sources).Add_GetRef({Port, RowIndex, Amount.PerMinute, bExportOnly});
                     Endpoint.Line = Row.Line;
+                    Endpoint.bResourceSink = Row.bResourceSink;
                 }
                 return true;
             };
@@ -783,7 +784,8 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
             return false;
         }
 
-        // Internal demand gets first call on each production port, then its unallocated capacity is exported.
+        // Reserve production, storage and export rates before routing unwanted items to the resource sinks.
+        Sinks.StableSort([](const FEndpoint& A, const FEndpoint& B) { return !A.bResourceSink && B.bResourceSink; });
         TArray<int32> SourceOrder;
         TSet<int32> ProducerRows;
         for (int32 Index = 0; Index < Sources.Num(); ++Index)
@@ -851,11 +853,16 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 OutError = FString::Printf(TEXT("No outlet for %.3f/min of %s"), Source.Remaining, *ItemName);
                 return false;
             }
-            const auto IsExport = [&](int32 Edge) { return Sinks[Edges[Edge].Sink].bExternal; };
-            const int32 Exports = Algo::CountIf(Source.Edges, IsExport);
-            const int32 Overflow = Exports > 0 && Exports < Source.Edges.Num() && !bPipe ? Exports : 0;
+            const auto IsResourceSink = [&](int32 Edge) { return Sinks[Edges[Edge].Sink].bResourceSink; };
+            const bool bHasResourceSink = Source.Edges.ContainsByPredicate(IsResourceSink);
+            const auto UsesOverflow = [&](int32 Edge)
+            {
+                return bHasResourceSink ? IsResourceSink(Edge) : Sinks[Edges[Edge].Sink].bExternal;
+            };
+            const int32 OverflowLinks = Algo::CountIf(Source.Edges, UsesOverflow);
+            const int32 Overflow = OverflowLinks > 0 && OverflowLinks < Source.Edges.Num() && !bPipe ? OverflowLinks : 0;
             if (Overflow)
-                Source.Edges.StableSort([&](int32 A, int32 B) { return IsExport(A) > IsExport(B); });
+                Source.Edges.StableSort([&](int32 A, int32 B) { return UsesOverflow(A) > UsesOverflow(B); });
             const auto Ports = ExpandFlow(Source.Port, true, Source.Edges.Num(), Overflow, Item);
             if (Ports.Num() != Source.Edges.Num())
             {

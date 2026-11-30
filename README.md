@@ -143,6 +143,21 @@ https://ficsit.app/mod/FactorySpawner
 
 预览会显示规划选中的替代配方。生成后，蓝图说明会列出实际装进机器的替代配方，以及外部输入速率，例如 `pureAlts` 带来的用水量。
 
+### 在厂内处理副产物
+
+用 `sink 物品` 将多余的固体副产物接进蓝图内的 AWESOME 回收器。同一条命令可写多个 `sink`。模组先安排厂内用料和目标产量，再处理余量。同一物品不可同时指定 `sink` 和 `export`。回收器按传送带运力分配，接入厂内电网，每台用电 30 MW。
+
+```text
+/FactorySpawner build HeavyOilResidue=40, recipe HeavyOilResidue=Alternate_HeavyOilResidue, sink PolymerResin
+/FactorySpawner build PolymerResin=130, recipe PolymerResin=Alternate_PolymerResin, sink HeavyOilResidue as PetroleumCoke
+/FactorySpawner build PolymerResin=130, recipe PolymerResin=Alternate_PolymerResin, burnResidualFuel
+/FactorySpawner build HeavyOilResidue=40, AluminaSolution=120, recipe HeavyOilResidue=Alternate_HeavyOilResidue, recipe AluminaSolution=AluminaSolution, sink PolymerResin, sink Silica
+```
+
+第一条把多余的聚合树脂直接回收。第二条把每分钟副产的 20 m³ 重油残渣制成 60 个石油焦，再用回收器处理。第三条把厂内剩余重油残渣制成燃料，接入燃油发电机，需要外部供电启动产线。供油低于发电机耗油速度时，发电机会随燃料积累间歇运行。第四条同时回收聚合树脂和二氧化硅。`plan` 和蓝图说明会列出内部处理量。
+
+回收固体需要解锁 AWESOME 回收器，转制石油焦还需要解锁石油焦配方。其他流体可在生产链内用掉，也可接外送管。固体回收和转石油焦回收均可用于超市蓝图。
+
 ### 文件命令与本机 HTTP
 
 在单人存档中，把包含一条完整命令的 UTF-8 文本文件放入游戏的 `Saved/FactorySpawner/Commands` 目录，然后执行 `/FactorySpawner run File.txt`。文件中的命令可换行，也可省略 `/FactorySpawner` 前缀。文件上限为 64 KiB。

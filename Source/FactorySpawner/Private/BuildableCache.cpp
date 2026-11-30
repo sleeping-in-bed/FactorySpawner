@@ -71,6 +71,7 @@ namespace
                                       "Build_StorageContainerMk1.Build_StorageContainerMk1_C"},
         {EBuildable::StorageIndustrial, "/Game/FactoryGame/Buildable/Factory/StorageContainerMk2/"
                                         "Build_StorageContainerMk2.Build_StorageContainerMk2_C"},
+        {EBuildable::ResourceSink, "/Game/FactoryGame/Buildable/Factory/ResourceSink/Build_ResourceSink.Build_ResourceSink_C"},
         {EBuildable::OilRefinery,
          "/Game/FactoryGame/Buildable/Factory/OilRefinery/Build_OilRefinery.Build_OilRefinery_C"},
         {EBuildable::Blender, "/Game/FactoryGame/Buildable/Factory/Blender/Build_Blender.Build_Blender_C"},

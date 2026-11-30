@@ -238,6 +238,16 @@ FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, c
             Description += (bChinese ? TEXT("\n副产物 ") : TEXT("\nByproducts ")) + FormatMaterials(Byproducts, bChinese);
     }
     Description += DescribeAlternateRecipes(InstalledRecipes, bChinese);
+    if (Production && !Production->SunkByproducts.IsEmpty())
+    {
+        FMaterialRates Sunk;
+        for (const auto& Material : Production->SunkByproducts)
+            Sunk.Add(Production->Items.FindChecked(Material.Key), Material.Value);
+        Description += (bChinese ? TEXT("\n厂内 AWESOME 回收 ") : TEXT("\nInternal AWESOME Sink ")) + FormatMaterials(Sunk, bChinese);
+        if (Production->ResidueToCoke > 0.0)
+            Description += (bChinese ? TEXT("\n转制石油焦的重油残渣 ") : TEXT("\nHeavy oil residue converted to petroleum coke ")) +
+                FormatQuantity(Production->ResidueToCoke) + (bChinese ? TEXT(" m³/分钟") : TEXT(" m³/min"));
+    }
     if (EstimatedPower > 0.0 || RatedGeneration <= 0.0)
         Description += (bChinese ? TEXT("\n预计峰值用电 ") : TEXT("\nEstimated peak consumption ")) + FormatQuantity(EstimatedPower) + TEXT(" MW");
     if (RatedGeneration > 0.0)

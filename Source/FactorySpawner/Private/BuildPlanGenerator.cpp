@@ -166,6 +166,8 @@ namespace
                            {MakeMachineConnections(13)})},
         {EBuildable::FuelGenerator, MakeMachineConfig(20, 20, {MakeMachineConnections(14, {}, {MakeConnector(0, 0)})},
                                                       {MakeMachineConnections(10)})},
+        {EBuildable::ResourceSink, MakeMachineConfig(20, 18, {MakeMachineConnections(11, {MakeConnector(0, 0)})},
+                                                    {MakeMachineConnections(9)})},
         {EBuildable::NuclearReactor, MakeMachineConfig(36, 43, {MakeMachineConnections(28, {MakeConnector(0, 2, 2)}, {MakeConnector(0, -2)})},
                                                        {MakeMachineConnections(22, {MakeConnector(1, -2, 0)})})},
         {EBuildable::Packager,
@@ -836,6 +838,19 @@ void FBuildPlanGenerator::CalculateMachineSetup(EBuildable MachineType, TSubclas
         CachedPowerConnections.LastPole = Pole;
     }
 
+    if (MachineType == EBuildable::ResourceSink)
+    {
+        auto** Inlet = MachineBeltConn.FindByPredicate([](const auto* Port)
+        {
+            return Port->GetDirection() == EFactoryConnectionDirection::FCD_INPUT;
+        });
+        if (!Inlet)
+            bBuildFailed = true;
+        else
+            RowConveyors.Last().Inputs.Add({Production->Items.FindChecked(Production->Rows[RowConveyors.Num() - 1].Inputs[0].Item), *Inlet});
+        return;
+    }
+
     for (const FConnector& Conn : InputConnections.Belt)
     {
         if (bUseMachinePorts && MachineBeltConn.IsValidIndex(Conn.Index))
@@ -1022,7 +1037,8 @@ AFGBuildable* FBuildPlanGenerator::SpawnMachine(const FVector& Location, EBuilda
     AFGBuildable* Spawned = nullptr;
 
     if (MachineType == EBuildable::BiomassGenerator || MachineType == EBuildable::CoalGenerator ||
-        MachineType == EBuildable::FuelGenerator || MachineType == EBuildable::NuclearReactor)
+        MachineType == EBuildable::FuelGenerator || MachineType == EBuildable::NuclearReactor ||
+        MachineType == EBuildable::ResourceSink)
     {
         TSubclassOf<AFGBuildableFactory> Class = Cache->GetBuildableClass<AFGBuildableFactory>(MachineType);
         Spawned = World->SpawnActor<AFGBuildableFactory>(Class, Transform);
