@@ -191,6 +191,31 @@ bool FFactorySpawnerProductionRecycle::RunTest(const FString&)
     TestFalse(TEXT("A balanced but unseeded loop fails"),
               SolveProduction(Blocked, {}, Request, Orders, Inputs, Outputs, Error));
     TestTrue(TEXT("Cold-start diagnostic"), Error.Contains(TEXT("cold-start")));
+
+    const FString Plastic = TEXT("Desc_Plastic_C");
+    const FString Rubber = TEXT("Desc_Rubber_C");
+    const TCHAR* RecycledPlastic = TEXT("Recipe_Alternate_Plastic_1_C");
+    const TCHAR* RecycledRubber = TEXT("Recipe_Alternate_RecycledRubber_C");
+    const TArray<FProductionRecipe> OilRecipes = {
+        Recipe(TEXT("Plastic"), {{TEXT("Oil"), 30}}, {{Plastic, 20}}),
+        Recipe(TEXT("Rubber"), {{TEXT("Oil"), 30}}, {{Rubber, 20}}),
+        Recipe(RecycledPlastic, {{Rubber, 30}, {TEXT("Fuel"), 30}}, {{Plastic, 60}}),
+        Recipe(RecycledRubber, {{Plastic, 30}, {TEXT("Fuel"), 30}}, {{Rubber, 60}})
+    };
+    Request.Targets = {{Rubber, 60}};
+    Request.PresetRecipeChoices = {{Plastic, RecycledPlastic}, {Rubber, RecycledRubber}};
+    if (!TestTrue(TEXT("Start a plastic feeder for the recycled rubber target"),
+                  SolveProduction(OilRecipes, {TEXT("Oil"), TEXT("Fuel")}, Request, Orders, Inputs, Outputs, Error)))
+        return false;
+    TestEqual(TEXT("Original plastic feeder takes oil"), Inputs.FindRef(TEXT("Oil")), 45.0);
+    TestEqual(TEXT("Rubber is recycled"), Inputs.FindRef(TEXT("Fuel")), 30.0);
+
+    Request.RecipeChoices.Add(Rubber, TEXT("Rubber"));
+    if (!TestTrue(TEXT("Manual original recipe takes priority"),
+                  SolveProduction(OilRecipes, {TEXT("Oil"), TEXT("Fuel")}, Request, Orders, Inputs, Outputs, Error)))
+        return false;
+    TestEqual(TEXT("Original rubber needs only oil"), Inputs.FindRef(TEXT("Oil")), 90.0);
+    TestFalse(TEXT("Do not produce fuel or plastic for original rubber"), Inputs.Contains(TEXT("Fuel")));
     return true;
 }
 

@@ -31,6 +31,7 @@ struct FProductionRequest
     TSet<FString> Imports;
     TSet<FString> ExportByproducts;
     TMap<FString, FString> RecipeChoices;
+    TMap<FString, FString> PresetRecipeChoices;
     TMap<FString, int32> Floors;
     TOptional<int32> BeltTier;
     TOptional<EPortSide> PortSide;

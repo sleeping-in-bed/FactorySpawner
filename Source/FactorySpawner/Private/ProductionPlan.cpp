@@ -23,6 +23,35 @@ namespace
     constexpr FPresetRecipe RecipePresets[] = {
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_Screw_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_IngotSteel_1_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_SloppyAlumina_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_PureAluminumIngot_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_HeatSink_1_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_CoolingDevice_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_ClassicBattery_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_RocketFuel_Nitro_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_CoatedIronCanister_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_ModularFrameHeavy_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_HeatFusedFrame_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_HeavyOilResidue_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_DilutedFuel_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_TurboBlendFuel_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_Plastic_1_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_RecycledRubber_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_EncasedIndustrialBeam_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_CircuitBoard_2_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_AILimiter_Plastic_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_CrystalOscillator_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_Computer_2_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_SuperStateComputer_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_UraniumCell_1_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_ElectromagneticControlRod_1_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_NuclearFuelRod_1_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_InstantPlutoniumCell_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_PlutoniumFuelUnit_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_Diamond_Turbo_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_DarkMatter_Trap_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_ElectricMotor_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_TurboMotor_1_C")},
         {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_PureIronIngot_C")},
         {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_PureCopperIngot_C")},
         {&FProductionRequest::bPureAlts, TEXT("Recipe_Alternate_SteamedCopperSheet_C")},
@@ -33,7 +62,10 @@ namespace
         {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_Wire_1_C")},
         {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_Quickwire_C")},
         {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CoatedIronPlate_C")},
-        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CoatedCable_C")}
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CoatedCable_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_ElectroAluminumScrap_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_AlcladCasing_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CopperRotor_C")}
     };
 
     FString Normalize(FString Value, const TCHAR* Prefix, bool bClassName)
@@ -73,6 +105,33 @@ namespace
     {
         const EResourceForm Form = UFGItemDescriptor::GetForm(Item);
         return Form == EResourceForm::RF_LIQUID || Form == EResourceForm::RF_GAS;
+    }
+
+    bool IsAlternateRecipe(TSubclassOf<UFGRecipe> Recipe)
+    {
+        return Recipe && (Recipe->GetName().StartsWith(TEXT("Recipe_Alternate_")) ||
+                          Recipe->GetName() == TEXT("Recipe_PureAluminumIngot_C") ||
+                          Recipe->GetPathName().Contains(TEXT("/AlternateRecipes/")));
+    }
+
+    TMap<FString, FString> SelectRecipeChoices(const FProductionRequest& Request)
+    {
+        TMap<FString, FString> Choices = Request.PresetRecipeChoices;
+        Choices.Append(Request.RecipeChoices);
+
+        const FString Plastic = TEXT("Desc_Plastic_C");
+        const FString Rubber = TEXT("Desc_Rubber_C");
+        if (Choices.FindRef(Plastic) == TEXT("Recipe_Alternate_Plastic_1_C") &&
+            Choices.FindRef(Rubber) == TEXT("Recipe_Alternate_RecycledRubber_C"))
+        {
+            // Keep a refinery that can start from crude oil when presets would create a closed loop.
+            const bool bKeepRubber = Request.RecipeChoices.Contains(Rubber) ||
+                (!Request.RecipeChoices.Contains(Plastic) && Request.Targets.Contains(Rubber) && !Request.Targets.Contains(Plastic));
+            const FString& Starter = bKeepRubber ? Plastic : Rubber;
+            if (!Request.RecipeChoices.Contains(Starter))
+                Choices.Remove(Starter);
+        }
+        return Choices;
     }
 
     double RateOf(const TArray<FProductionAmount>& Rates, const FString& Item)
@@ -328,7 +387,8 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
         if (!Prior || (Recipes[*Prior].bAlternate && !Recipe.bAlternate))
             Defaults.Add(Product, Index);
     }
-    for (const auto& Choice : Request.RecipeChoices)
+    const auto Choices = SelectRecipeChoices(Request);
+    for (const auto& Choice : Choices)
     {
         const int32* Index = RecipeIds.Find(Choice.Value);
         if (!Index || RateOf(Recipes[*Index].Outputs, Choice.Key) <= Epsilon || Request.Imports.Contains(Choice.Key) ||
@@ -349,7 +409,7 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
         if (Visited.Contains(Item))
             return;
         Visited.Add(Item);
-        if (Request.Imports.Contains(Item) || (RawResources.Contains(Item) && !Request.RecipeChoices.Contains(Item)))
+        if (Request.Imports.Contains(Item) || (RawResources.Contains(Item) && !Choices.Contains(Item)))
             return;
         const int32* RecipeIndex = Defaults.Find(Item);
         if (!RecipeIndex)
@@ -595,7 +655,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             continue;
 
         FProductionRecipe Entry{Class->GetName(), *Machine};
-        Entry.bAlternate = Entry.Id.Contains(TEXT("Alternate")) || Entry.Id.Contains(TEXT("Residual")) ||
+        Entry.bAlternate = IsAlternateRecipe(Class) || Entry.Id.Contains(TEXT("Residual")) ||
                            Entry.Id.Contains(TEXT("Recycled"));
         Entry.bExplicitOnly = ExplicitOnly.Contains(Class);
         const auto CopyAmounts = [&](const TArray<FItemAmount>& Source, TArray<FProductionAmount>& Destination)
@@ -660,7 +720,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     {
         const auto* Recipe = Recipes.FindByPredicate([&](const FProductionRecipe& Entry) { return Entry.Id == Id; });
         if (Recipe && !Resolved.Imports.Contains(Recipe->Outputs[0].Item))
-            Resolved.RecipeChoices.Add(Recipe->Outputs[0].Item, Id);
+            Resolved.PresetRecipeChoices.Add(Recipe->Outputs[0].Item, Id);
     }
     for (const auto& Choice : Request.RecipeChoices)
     {
@@ -918,8 +978,7 @@ FString DescribeAlternateRecipes(const TSet<TSubclassOf<UFGRecipe>>& Recipes, bo
     TArray<FString> Names;
     for (const auto& Recipe : Recipes)
     {
-        if (!Recipe || !(Recipe->GetName().StartsWith(TEXT("Recipe_Alternate_")) ||
-                         Recipe->GetPathName().Contains(TEXT("/AlternateRecipes/"))))
+        if (!IsAlternateRecipe(Recipe))
             continue;
         FString Name = Recipe.GetDefaultObject()->GetDisplayName().ToString();
         Name.RemoveFromStart(TEXT("替代："));
