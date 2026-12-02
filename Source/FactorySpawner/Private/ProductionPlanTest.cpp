@@ -211,11 +211,23 @@ bool FFactorySpawnerProductionRecycle::RunTest(const FString&)
     };
     Request.Targets = {{Rubber, 60}};
     Request.PresetRecipeChoices = {{Plastic, RecycledPlastic}, {Rubber, RecycledRubber}};
-    if (!TestTrue(TEXT("Start a plastic feeder for the recycled rubber target"),
+    if (!TestTrue(TEXT("Keep both recycling recipes and seed the closed loop"),
                   SolveProduction(OilRecipes, {TEXT("Oil"), TEXT("Fuel")}, Request, Orders, Inputs, Outputs, Error)))
         return false;
-    TestEqual(TEXT("Original plastic feeder takes oil"), Inputs.FindRef(TEXT("Oil")), 45.0);
-    TestEqual(TEXT("Rubber is recycled"), Inputs.FindRef(TEXT("Fuel")), 30.0);
+    TestFalse(TEXT("No crude oil feeder"), Inputs.Contains(TEXT("Oil")));
+    TestFalse(TEXT("Startup stock is not a recurring plastic input"), Inputs.Contains(Plastic));
+    TestFalse(TEXT("Startup stock is not a recurring rubber input"), Inputs.Contains(Rubber));
+    TestTrue(TEXT("Both refineries consume fuel"), FMath::IsNearlyEqual(Inputs.FindRef(TEXT("Fuel")), 60.0, 0.0001));
+    TestTrue(TEXT("Recycled plastic refinery starts with rubber"), Orders.ContainsByPredicate([&](const auto& Order)
+    {
+        return OilRecipes[Order.RecipeIndex].Id == RecycledPlastic && Order.StartupItem == Rubber;
+    }));
+    TestTrue(TEXT("Recycled rubber refinery starts with plastic"), Orders.ContainsByPredicate([&](const auto& Order)
+    {
+        return OilRecipes[Order.RecipeIndex].Id == RecycledRubber && Order.StartupItem == Plastic;
+    }));
+    TestFalse(TEXT("Startup stock cannot substitute for fuel"),
+              SolveProduction(OilRecipes, {TEXT("Oil")}, Request, Orders, Inputs, Outputs, Error));
 
     Request.RecipeChoices.Add(Rubber, TEXT("Rubber"));
     if (!TestTrue(TEXT("Manual original recipe takes priority"),
@@ -223,6 +235,10 @@ bool FFactorySpawnerProductionRecycle::RunTest(const FString&)
         return false;
     TestEqual(TEXT("Original rubber needs only oil"), Inputs.FindRef(TEXT("Oil")), 90.0);
     TestFalse(TEXT("Do not produce fuel or plastic for original rubber"), Inputs.Contains(TEXT("Fuel")));
+    TestFalse(TEXT("An open production chain needs no startup stock"), Orders.ContainsByPredicate([](const auto& Order)
+    {
+        return !Order.StartupItem.IsEmpty();
+    }));
     return true;
 }
 

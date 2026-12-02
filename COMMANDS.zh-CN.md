@@ -118,7 +118,7 @@ Invoke-RestMethod -Uri "$api/blueprints/status?id=$($job.id)"
 
 同一产物按 `recipe` 手动指定 ＞ `complexAlts` ＞ `pureAlts` ＞ `recommendedAlts` ＞ 默认配方选择，参数可按任意顺序书写。手动指定原版配方也能覆盖预设。预设配方未解锁时依次尝试可用选项。`allowLockedRecipes` 允许选中的预设或手动配置使用未解锁的配方。用 `import` 外供的物品会跳过对应的预设。
 
-预设同时选中再生塑料和再生橡胶时，会让其中一条支路用原版配方从原油起产。若只指定了塑料或橡胶其中一个目标，优先保留该目标的再生配方。手动指定的配方优先保留。
+产线同时使用再生塑料和再生橡胶并形成循环时，每台再生塑料精炼站预填橡胶，每台再生橡胶精炼站预填塑料，各够生产 10 批。游戏把这批启动原料计入蓝图建造成本。精炼站获得燃料和电力后，即可用预填的原料开工。
 
 ~~~
 /FactorySpawner plan Cement=60, CopperSheet=30, pureAlts, recipe Cement=Concrete

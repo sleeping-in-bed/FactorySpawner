@@ -13,6 +13,9 @@
 namespace
 {
     constexpr double Epsilon = 0.00001;
+    constexpr auto RecycledPlastic = TEXT("Recipe_Alternate_Plastic_1_C");
+    constexpr auto RecycledRubber = TEXT("Recipe_Alternate_RecycledRubber_C");
+    constexpr int32 RecyclingStartupBatches = 10;
 
     struct FPresetRecipe
     {
@@ -36,8 +39,8 @@ namespace
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_HeavyOilResidue_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_DilutedFuel_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_TurboBlendFuel_C")},
-        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_Plastic_1_C")},
-        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_RecycledRubber_C")},
+        {&FProductionRequest::bRecommendedAlts, RecycledPlastic},
+        {&FProductionRequest::bRecommendedAlts, RecycledRubber},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_EncasedIndustrialBeam_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_CircuitBoard_2_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_AILimiter_Plastic_C")},
@@ -113,26 +116,6 @@ namespace
         return Recipe && (Recipe->GetName().StartsWith(TEXT("Recipe_Alternate_")) ||
                           Recipe->GetName() == TEXT("Recipe_PureAluminumIngot_C") ||
                           Recipe->GetPathName().Contains(TEXT("/AlternateRecipes/")));
-    }
-
-    TMap<FString, FString> SelectRecipeChoices(const FProductionRequest& Request)
-    {
-        TMap<FString, FString> Choices = Request.PresetRecipeChoices;
-        Choices.Append(Request.RecipeChoices);
-
-        const FString Plastic = TEXT("Desc_Plastic_C");
-        const FString Rubber = TEXT("Desc_Rubber_C");
-        if (Choices.FindRef(Plastic) == TEXT("Recipe_Alternate_Plastic_1_C") &&
-            Choices.FindRef(Rubber) == TEXT("Recipe_Alternate_RecycledRubber_C"))
-        {
-            // Keep a refinery that can start from crude oil when presets would create a closed loop.
-            const bool bKeepRubber = Request.RecipeChoices.Contains(Rubber) ||
-                (!Request.RecipeChoices.Contains(Plastic) && Request.Targets.Contains(Rubber) && !Request.Targets.Contains(Plastic));
-            const FString& Starter = bKeepRubber ? Plastic : Rubber;
-            if (!Request.RecipeChoices.Contains(Starter))
-                Choices.Remove(Starter);
-        }
-        return Choices;
     }
 
     double RateOf(const TArray<FProductionAmount>& Rates, const FString& Item)
@@ -408,7 +391,8 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
         if (!Prior || (Recipes[*Prior].bAlternate && !Recipe.bAlternate))
             Defaults.Add(Product, Index);
     }
-    const auto Choices = SelectRecipeChoices(Request);
+    auto Choices = Request.PresetRecipeChoices;
+    Choices.Append(Request.RecipeChoices);
     for (const auto& Choice : Choices)
     {
         const int32* Index = RecipeIds.Find(Choice.Value);
@@ -531,6 +515,21 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
     }
 
     // A steady-state solution can still require a material that none of its machines can produce first.
+    TMap<int32, FString> StartupItems;
+    const int32* PlasticRecipe = RecipeIds.Find(RecycledPlastic);
+    const int32* RubberRecipe = RecipeIds.Find(RecycledRubber);
+    if (PlasticRecipe && RubberRecipe && Potentials[*PlasticRecipe] > Epsilon && Potentials[*RubberRecipe] > Epsilon)
+    {
+        const FString& Plastic = Recipes[*PlasticRecipe].Outputs[0].Item;
+        const FString& Rubber = Recipes[*RubberRecipe].Outputs[0].Item;
+        if (RateOf(Recipes[*PlasticRecipe].Inputs, Rubber) > Epsilon &&
+            RateOf(Recipes[*RubberRecipe].Inputs, Plastic) > Epsilon &&
+            Reusable(Recipes[*PlasticRecipe], Plastic, Request) && Reusable(Recipes[*RubberRecipe], Rubber, Request))
+        {
+            StartupItems.Add(*PlasticRecipe, Rubber);
+            StartupItems.Add(*RubberRecipe, Plastic);
+        }
+    }
     TSet<FString> StartedItems;
     for (const auto& Import : Imports)
         StartedItems.Add(Import.Key);
@@ -542,8 +541,12 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
         for (const int32 Index : OrderedRecipes)
         {
             const FProductionRecipe& Recipe = Recipes[Index];
+            const FString* StartupItem = StartupItems.Find(Index);
             if (Potentials[Index] <= Epsilon || StartedRecipes.Contains(Index) ||
-                Recipe.Inputs.ContainsByPredicate([&](const auto& Input) { return !StartedItems.Contains(Input.Item); }))
+                Recipe.Inputs.ContainsByPredicate([&](const auto& Input)
+                {
+                    return !StartedItems.Contains(Input.Item) && (!StartupItem || Input.Item != *StartupItem);
+                }))
                 continue;
             StartedRecipes.Add(Index);
             for (const auto& Output : Recipe.Outputs)
@@ -579,7 +582,8 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
                 Exports.FindOrAdd(Output.Item) += Output.PerMinute * Potentials[Index];
         }
         const int32* FixedFloor = Request.Floors.Find(Recipe.Id);
-        Orders.Add({Index, Potentials[Index], FixedFloor ? *FixedFloor : FMath::Min(8, 1 + Stage / 2)});
+        Orders.Add({Index, Potentials[Index], FixedFloor ? *FixedFloor : FMath::Min(8, 1 + Stage / 2),
+                    INDEX_NONE, StartupItems.FindRef(Index)});
     }
     if (Orders.IsEmpty())
     {
@@ -1048,6 +1052,13 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             FProductionRow& Flow = Plan.Rows.AddDefaulted_GetRef();
             Flow.Recipe = Classes[Order.RecipeIndex];
             Flow.Line = Order.Line;
+            if (!Order.StartupItem.IsEmpty())
+            {
+                const auto Item = Plan.Items.FindChecked(Order.StartupItem);
+                // Buffer enough recipe batches for material to cross the belts before the loop can feed itself.
+                Flow.StartupStock = FItemAmount(Item,
+                    FItemAmount::GetAmountFromItemAmounts(RecipeData->GetIngredients(), Item) * RecyclingStartupBatches);
+            }
             Row.bFixedFloor = Resolved.Floors.Contains(Recipe.Id);
             Flow.Inputs = Recipe.Inputs;
             Flow.Outputs = Recipe.Outputs;

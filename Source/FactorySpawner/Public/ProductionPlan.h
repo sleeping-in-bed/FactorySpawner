@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BuildPlanTypes.h"
+#include "ItemAmount.h"
 
 class UBuildableCache;
 class UFGItemDescriptor;
@@ -60,6 +61,7 @@ struct FProductionOrder
     double Potential;
     int32 Floor;
     int32 Line = INDEX_NONE;
+    FString StartupItem;
 };
 
 struct FProductionRow
@@ -69,6 +71,7 @@ struct FProductionRow
     TArray<FProductionAmount> Inputs;
     TArray<FProductionAmount> Outputs;
     bool bResourceSink = false;
+    FItemAmount StartupStock;
 };
 
 struct FSupermarketLine

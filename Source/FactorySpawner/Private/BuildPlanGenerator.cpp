@@ -20,6 +20,7 @@
 #include "Buildables/FGBuildableWire.h"
 #include "Buildables/FGBuildablePowerPole.h"
 #include "FGFactoryConnectionComponent.h"
+#include "FGInventoryComponent.h"
 #include "Buildables/FGBuildableConveyorBelt.h"
 #include "Buildables/FGBuildableConveyorLift.h"
 #include "Buildables/FGBuildablePipeline.h"
@@ -1057,6 +1058,19 @@ AFGBuildable* FBuildPlanGenerator::SpawnMachine(const FVector& Location, EBuilda
                 UE_LOG(LogFactorySpawner, Error, TEXT("%s rejected recipe %s"), *GetNameSafe(Man), *GetNameSafe(Recipe.Get()));
                 BuildablesForBlueprint.Add(Man);
                 return nullptr;
+            }
+            if (Production)
+            {
+                const FItemAmount& Stock = Production->Rows[RowConveyors.Num() - 1].StartupStock;
+                auto* Inventory = Man->GetInputInventory();
+                if (Stock.Amount > 0 &&
+                    (!Inventory || Inventory->AddStack(FInventoryStack(Stock.Amount, Stock.ItemClass)) != Stock.Amount))
+                {
+                    UE_LOG(LogFactorySpawner, Error, TEXT("Could not add %d %s to %s"),
+                        Stock.Amount, *GetNameSafe(Stock.ItemClass.Get()), *GetNameSafe(Man));
+                    BuildablesForBlueprint.Add(Man);
+                    return nullptr;
+                }
             }
             if (Underclock.IsSet() && Production)
                 Man->SetPendingPotential(Underclock.GetValue() / 100.0f);

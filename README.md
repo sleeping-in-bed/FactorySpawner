@@ -134,7 +134,7 @@ https://ficsit.app/mod/FactorySpawner
 
 同一物品的配方按手动 `recipe`、`complexAlts`、`pureAlts`、`recommendedAlts`、默认配方的顺序选择。命令里各参数的书写顺序不影响优先级。手动指定原版配方可以覆盖预设。使用 `import` 的物品由外部供应。预设配方不可用时会按优先级尝试下一项。加上 `allowLockedRecipes` 后，手动指定和所选预设可使用尚未解锁的配方，存档里的解锁进度保持原样。
 
-预设同时选中再生塑料和再生橡胶时，会让其中一条支路用原版配方从原油起产。若只指定了塑料或橡胶其中一个目标，优先保留该目标的再生配方。手动指定的配方优先保留。手动同时指定两种再生配方时，仍须解决循环产线的启动原料供应。
+产线同时使用再生塑料和再生橡胶并形成循环时，蓝图会给每台精炼站预填 10 批所需的橡胶或塑料。启动原料计入蓝图建造成本，建成后已放在对应精炼站里。接好燃料和电力后，循环即可启动。
 
 ```text
 /FactorySpawner plan Cement=60, CopperSheet=30, pureAlts, recipe Cement=Concrete
