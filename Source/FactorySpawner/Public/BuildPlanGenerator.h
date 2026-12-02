@@ -122,6 +122,7 @@ class FBuildPlanGenerator
         double EstimatedArea = 0;
         bool bBaseline = false;
         bool bLocalFuel = false;
+        bool bMeteredRowFeeds = false;
     };
 
     struct FBlueprintMeasurement
@@ -138,6 +139,12 @@ class FBuildPlanGenerator
     {
         TSubclassOf<UFGItemDescriptor> Item;
         UFGFactoryConnectionComponent* Connection;
+    };
+
+    struct FMachineBeltInlet
+    {
+        UFGFactoryConnectionComponent* Port;
+        FVector SplitterPosition;
     };
 
     struct FFlowPort
@@ -209,7 +216,11 @@ class FBuildPlanGenerator
                                const TOptional<float>& Underclock, double Width, int32 Length,
                                const FMachineConnections& InputConnections,
                                const FMachineConnections& OutputConnections, bool bFirstUnitInRow, bool bEvenIndex,
-                               bool bLastIndex, int32 BiomassLane, int32 GeneratorPipeLane, bool bNewPipeSection);
+                               bool bLastIndex, int32 BiomassLane, int32 GeneratorPipeLane, bool bNewPipeSection,
+                               TArray<TArray<FMachineBeltInlet>>& ProductionInlets);
+    static int32 FindMeterBeltTier(double Rate, int32 SelectedTier);
+    UFGFactoryConnectionComponent* BuildRowBeltInlet(TConstArrayView<FMachineBeltInlet> Inlets, double RatePerMachine,
+                                                    int32 ManifoldTier);
     void SpawnWireAndConnect(UFGPowerConnectionComponent* A, UFGPowerConnectionComponent* B);
     UFGPowerConnectionComponent* SpawnPowerPole(const FVector& Location);
     AFGBuildable* SpawnMachine(const FVector& Location, EBuildable MachineType, TSubclassOf<UFGRecipe> Recipe,
@@ -241,13 +252,14 @@ class FBuildPlanGenerator
                                             TSubclassOf<UFGItemDescriptor> Item);
     bool AddStorageSign(const FVector& Location, const FVector& Facing, TSubclassOf<UFGItemDescriptor> Item);
     bool AddSupermarketFoundations(FString& OutError);
-    bool ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<UFGItemDescriptor> Item, double Rate);
+    bool ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<UFGItemDescriptor> Item, double Rate, int32 BeltTier = 0);
     bool ConnectPipeRoute(UFGPipeConnectionComponent* From, UFGPipeConnectionComponent* To,
                           TSubclassOf<UFGItemDescriptor> Item, double Rate, double& HeadCeiling);
     bool CanRunBeltDirectly(const UFGFactoryConnectionComponent* From, const UFGFactoryConnectionComponent* To) const;
     bool CanRunBeltViaAisle(const FVector& Start, const FVector& End, double TrackX, double StartY, double EndY) const;
     TArray<FFlowPort> ExpandFlow(FFlowPort Root, bool bSource, int32 Links, int32 OverflowLinks,
-                                  TSubclassOf<UFGItemDescriptor> Item);
+                                  TSubclassOf<UFGItemDescriptor> Item, TConstArrayView<double> Rates = {});
+    TArray<FFlowPort> ExpandWeightedBelt(FFlowPort Root, TSubclassOf<UFGItemDescriptor> Item, FIntVector Shares);
     FVector ReservePortPosition(int32 Slot, double Height);
     FVector ReserveMaterialPort(bool bImport, double Height);
     UFGFactoryConnectionComponent* SpawnBeltTerminal(const FVector& Location, bool bImport);
@@ -262,7 +274,8 @@ class FBuildPlanGenerator
     bool BuildBiomassSupply(FString& OutError);
     bool ConnectRowConveyors(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To,
                              double ShaftX, bool bCrossFloor, TOptional<double> FromAisleY = {},
-                             TOptional<double> ToAisleY = {}, TOptional<double> InteriorShaftY = {}, bool bShortApproach = false);
+                             TOptional<double> ToAisleY = {}, TOptional<double> InteriorShaftY = {},
+                             bool bShortApproach = false, int32 InletBeltTier = 0);
     void RecordRowPort(UFGFactoryConnectionComponent* MachinePort,
                        const TArray<UFGFactoryConnectionComponent*>& ManifoldPorts, EFactoryConnectionDirection Direction,
                        const TArray<FItemAmount>& RecipeItems, TArray<FItemPort>& RowPorts);
@@ -325,6 +338,7 @@ class FBuildPlanGenerator
     bool bCompact = false;
     bool bNoFoundations = false;
     bool bRowTurned = false;
+    bool bMeteredRowFeeds = false;
     bool bBuildFailed = false;
 
     // Connection state

@@ -1,5 +1,6 @@
 #include "BuildPlanGenerator.h"
 #include "FactorySpawner.h"
+#include "Algo/Accumulate.h"
 #include "Algo/Count.h"
 #include "BuildableCache.h"
 #include "ProductionPlan.h"
@@ -31,11 +32,174 @@ namespace
                 return Port;
         return nullptr;
     }
+
+    FIntVector SplitBeltRates(TConstArrayView<double> Rates)
+    {
+        TArray<double, TInlineAllocator<8>> Prefix;
+        Prefix.Add(0.0);
+        for (double Rate : Rates)
+            Prefix.Add(Prefix.Last() + Rate);
+
+        FIntVector BestCounts(0);
+        double BestImbalance = TNumericLimits<double>::Max();
+        int32 BestJunctions = MAX_int32;
+        for (int32 Branches = 2; Branches <= FMath::Min(Rates.Num(), 3); ++Branches)
+        {
+            FIntVector Counts(0);
+            const double Share = Prefix.Last() / Branches;
+            int32 Start = 0;
+            double Imbalance = 0.0;
+            int32 Junctions = 1;
+            for (int32 Branch = 0; Branch < Branches; ++Branch)
+            {
+                const int32 LastCut = Rates.Num() - (Branches - Branch - 1);
+                int32 Cut = Branch == Branches - 1 ? LastCut : Start + 1;
+                if (Branch != Branches - 1)
+                {
+                    const double Target = (Branch + 1) * Share;
+                    while (Cut < LastCut &&
+                           FMath::Abs(Prefix[Cut + 1] - Target) < FMath::Abs(Prefix[Cut] - Target))
+                        ++Cut;
+                }
+                Counts[Branch] = Cut - Start;
+                Junctions += Counts[Branch] / 2;
+                Imbalance += FMath::Square((Prefix[Cut] - Prefix[Start] - Share) / Prefix.Last());
+                Start = Cut;
+            }
+            if (Imbalance + UE_DOUBLE_SMALL_NUMBER < BestImbalance ||
+                (FMath::IsNearlyEqual(Imbalance, BestImbalance, UE_DOUBLE_SMALL_NUMBER) && Junctions < BestJunctions))
+            {
+                BestCounts = Counts;
+                BestImbalance = Imbalance;
+                BestJunctions = Junctions;
+            }
+        }
+        return BestCounts;
+    }
+
+    FIntVector ChooseBeltShares(double HighRate, double LowRate, double BeltCapacity)
+    {
+        const double Rate = HighRate + LowRate;
+        FIntVector ClosestDirectShares(0);
+        double BestError = (Rate / 2.0 - LowRate) / 2.0;
+        // A short eight-share tree cannot supply a smaller nonzero fraction. Finer trees stay direct.
+        const bool bNeedsFineSplit = LowRate * 8.0 < Rate;
+        const int32 MaxDirectShares = bNeedsFineSplit ? 24 : 8;
+        // Two- and three-way splitters can realize these totals. A small unused share can return upstream.
+        for (const int32 Slots : {3, 4, 6, 8, 9, 12, 16, 18, 24})
+        {
+            if (Slots > 12 && !bNeedsFineSplit)
+                break;
+            const int32 ReturnShares = Slots <= 12 ? 2 : 0;
+            for (int32 Used = Slots; Used >= FMath::Max(3, Slots - ReturnShares); --Used)
+            {
+                const int32 Low = FMath::RoundToInt(LowRate * Used / Rate);
+                if (Low < 1 || Low * 2 >= Used || Rate * Slots / Used > BeltCapacity + MinRate)
+                    continue;
+                if (FMath::IsNearlyEqual(LowRate * Used, Rate * Low, MinRate))
+                    return FIntVector(Used - Low, Low, Slots - Used);
+
+                // Approximate only with a short tree and no return belt. A new tree must at least halve the error of an even split.
+                const double Error = FMath::Abs(LowRate - Rate * Low / Used);
+                if (Used == Slots && Slots <= MaxDirectShares && Error + MinRate < BestError)
+                {
+                    ClosestDirectShares = FIntVector(Used - Low, Low, 0);
+                    BestError = Error;
+                }
+            }
+        }
+        return ClosestDirectShares;
+    }
+}
+
+int32 FBuildPlanGenerator::FindMeterBeltTier(double Rate, int32 SelectedTier)
+{
+    // A branch exactly matching a slower belt leaves the remaining supply available immediately.
+    for (int32 Tier = 1; Tier < SelectedTier; ++Tier)
+        if (FMath::IsNearlyEqual(BeltItemsPerMinute(Tier), Rate, MinRate))
+            return Tier;
+    return 0;
 }
 
 FVector FBuildPlanGenerator::FFlowPort::Location() const
 {
     return Belt ? Belt->GetComponentLocation() : Pipe->GetComponentLocation();
+}
+
+UFGFactoryConnectionComponent* FBuildPlanGenerator::BuildRowBeltInlet(TConstArrayView<FMachineBeltInlet> Inlets,
+                                                                       double RatePerMachine, int32 ManifoldTier)
+{
+    if (Inlets.Num() == 1)
+        return Inlets[0].Port;
+
+    const FVector Position = ManifoldTier > 0 ? Inlets[0].SplitterPosition
+        : (Inlets[0].SplitterPosition + Inlets.Last().SplitterPosition) * 0.5;
+    if (Production && Inlets.Num() == 5 && ManifoldTier == 0 && RatePerMachine > MinRate &&
+        6.0 * RatePerMachine <= Production->BeltCapacity + MinRate &&
+        FindMeterBeltTier(2.0 * RatePerMachine, Production->BeltTier) == 0)
+    {
+        // Split into six equal streams and return one upstream. The trunk carries six shares and the machines get five.
+        const FVector MergerPosition = Position + FVector(0.0, bRowTurned ? 450.0 : -450.0, 0.0);
+        const auto MergerPorts = SpawnSplitterOrMerger(MergerPosition, EBuildable::Merger, bRowTurned);
+        auto* Output = FindBeltPort(MergerPorts, EFactoryConnectionDirection::FCD_OUTPUT);
+        auto* Return = FindBeltPort(MergerPorts, EFactoryConnectionDirection::FCD_INPUT);
+        if (!Output || !Return)
+            return nullptr;
+
+        TArray<FMachineBeltInlet, TInlineAllocator<6>> EqualBranches(Inlets.GetData(), Inlets.Num());
+        EqualBranches.Add({Return, Inlets.Last().SplitterPosition});
+        auto* SplitterInput = BuildRowBeltInlet(EqualBranches, 0.0, 0);
+        if (!SplitterInput || !SpawnBeltAndConnect(Output, SplitterInput, {}, {}, {}, true))
+            return nullptr;
+        return FindBeltPort(MergerPorts, EFactoryConnectionDirection::FCD_INPUT);
+    }
+
+    const auto Ports = SpawnSplitterOrMerger(Position, EBuildable::Splitter, bRowTurned);
+    UFGFactoryConnectionComponent* Input = nullptr;
+    TArray<UFGFactoryConnectionComponent*, TInlineAllocator<3>> Outputs;
+    for (auto* Port : Ports)
+        if (Port->GetDirection() == EFactoryConnectionDirection::FCD_INPUT)
+            Input = Port;
+        else if (Port->GetDirection() == EFactoryConnectionDirection::FCD_OUTPUT)
+            Outputs.Add(Port);
+    if (!Input || Outputs.Num() != 3)
+        return nullptr;
+
+    Outputs.Sort([](const UFGFactoryConnectionComponent& A, const UFGFactoryConnectionComponent& B)
+    {
+        return A.GetComponentLocation().X < B.GetComponentLocation().X;
+    });
+    // In a serial row each short tap is capped at the machine's exact rate, leaving the balance for the rest of the row.
+    FIntVector Counts(1, Inlets.Num() - 1, 0);
+    if (ManifoldTier == 0)
+    {
+        TArray<double, TInlineAllocator<8>> EqualRates;
+        EqualRates.Init(1.0, Inlets.Num());
+        Counts = SplitBeltRates(EqualRates);
+    }
+    const int32 LargestGroup = FMath::Max3(Counts.X, Counts.Y, Counts.Z);
+    int32 Start = 0;
+    for (int32 Branch = 0; Branch < 3 && Counts[Branch] > 0; ++Branch)
+    {
+        auto* Receiver = BuildRowBeltInlet(Inlets.Slice(Start, Counts[Branch]), RatePerMachine, ManifoldTier);
+        if (!Receiver)
+            return nullptr;
+        // Use both side ports for a two-way split so routes lead toward their corresponding machines.
+        auto* Output = Outputs[Counts.Z > 0 ? Branch : Branch * 2];
+        int32 MeterTier = 0;
+        if (ManifoldTier > 0 && Counts[Branch] == 1)
+            MeterTier = ManifoldTier;
+        else if (Production && Counts[Branch] < LargestGroup)
+            MeterTier = FindMeterBeltTier(Counts[Branch] * RatePerMachine, Production->BeltTier);
+        if (MeterTier > 0)
+            SpawnBeltAndConnect(Output, Receiver, {}, {}, {}, true, MeterTier);
+        else
+            SpawnLiftOrBeltAndConnect(Output, Receiver);
+        if (bBuildFailed)
+            return nullptr;
+        Start += Counts[Branch];
+    }
+    return Input;
 }
 
 void FBuildPlanGenerator::WirePowerRoute(UFGPowerConnectionComponent* From, UFGPowerConnectionComponent* To)
@@ -203,7 +367,7 @@ bool FBuildPlanGenerator::BuildExternalPower(FString& OutError)
     return true;
 }
 
-bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<UFGItemDescriptor> Item, double Rate)
+bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<UFGItemDescriptor> Item, double Rate, int32 BeltTier)
 {
     if (!From || !To || bool(From.Pipe) != bool(To.Pipe))
         return false;
@@ -213,7 +377,7 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
     {
         const bool bCrossFloor = From.Floor != To.Floor;
         if (!bCrossFloor && CanRunBeltDirectly(From.Belt, To.Belt))
-            return SpawnBeltAndConnect(From.Belt, To.Belt);
+            return SpawnBeltAndConnect(From.Belt, To.Belt, {}, {}, {}, false, BeltTier);
 
         const double StartY = From.AisleY.Get(Start.Y);
         const double EndY = To.AisleY.Get(End.Y);
@@ -222,7 +386,7 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
         {
             for (const double TrackX : {(Start.X + End.X) / 2.0, Start.X, End.X})
                 if (CanRunBeltViaAisle(Start, End, TrackX, StartY, EndY))
-                    return SpawnBeltAndConnect(From.Belt, To.Belt, TrackX, From.AisleY, To.AisleY);
+                    return SpawnBeltAndConnect(From.Belt, To.Belt, TrackX, From.AisleY, To.AisleY, false, BeltTier);
             if (bCompact)
             {
                 const double MinX = FMath::Min(Start.X, End.X);
@@ -231,7 +395,7 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
                 for (const double Offset : {250.0, 500.0, 750.0})
                     for (const double TrackX : {MinX - Offset, MaxX + Offset})
                         if (CanRunBeltViaAisle(Start, End, TrackX, StartY, EndY))
-                            return SpawnBeltAndConnect(From.Belt, To.Belt, TrackX, From.AisleY, To.AisleY);
+                            return SpawnBeltAndConnect(From.Belt, To.Belt, TrackX, From.AisleY, To.AisleY, false, BeltTier);
             }
         }
 
@@ -259,7 +423,7 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
                         !CanRunBeltViaAisle(FVector(X, Y, End.Z), End, X, Y, EndY))
                         continue;
                     InteriorLiftClearances.Add(Shaft);
-                    return ConnectRowConveyors(From.Belt, To.Belt, X, true, From.AisleY, To.AisleY, Y);
+                    return ConnectRowConveyors(From.Belt, To.Belt, X, true, From.AisleY, To.AisleY, Y, false, BeltTier);
                 }
             }
         }
@@ -301,7 +465,7 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
             {
                 BestLane->Add(BestSpan);
                 return ConnectRowConveyors(From.Belt, To.Belt, BestPosition.X, true,
-                                           From.AisleY, To.AisleY, BestPosition.Y);
+                                           From.AisleY, To.AisleY, BestPosition.Y, false, BeltTier);
             }
         }
 
@@ -330,7 +494,8 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
         if (Lane == Lanes.Num())
             Lanes.AddDefaulted();
         Lanes[Lane].Add(RouteSpan);
-        return ConnectRowConveyors(From.Belt, To.Belt, bUseLeft ? LeftX : RightX, bCrossFloor, From.AisleY, To.AisleY);
+        return ConnectRowConveyors(From.Belt, To.Belt, bUseLeft ? LeftX : RightX, bCrossFloor,
+                                   From.AisleY, To.AisleY, {}, false, BeltTier);
     }
 
     // Short producer-to-manifold links inherit head lift from their supply. A rising edge starts
@@ -478,11 +643,144 @@ bool FBuildPlanGenerator::ConnectPipeRoute(UFGPipeConnectionComponent* From, UFG
     return ConnectLeg(To) && !bBuildFailed;
 }
 
-TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort Root, bool bSource, int32 Links,
-    int32 OverflowLinks, TSubclassOf<UFGItemDescriptor> Item)
+TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandWeightedBelt(FFlowPort Root,
+    TSubclassOf<UFGItemDescriptor> Item, FIntVector Shares)
 {
+    const auto Wrap = [&](UFGFactoryConnectionComponent* Port)
+    {
+        return FFlowPort{Port, nullptr, Root.Floor, Root.AisleY};
+    };
+    TArray<UFGFactoryConnectionComponent*> ReturnPorts;
+    if (Shares.Z > 0)
+    {
+        ReturnPorts = SpawnSplitterOrMerger(Root.Location() - FVector(400.0, 0.0, 0.0), EBuildable::Merger);
+        auto* In = FindBeltPort(ReturnPorts, EFactoryConnectionDirection::FCD_INPUT);
+        auto* Out = FindBeltPort(ReturnPorts, EFactoryConnectionDirection::FCD_OUTPUT);
+        if (!Out || !ConnectFlow(Root, Wrap(In), Item, 0.0))
+            return {};
+        Root = Wrap(Out);
+    }
+
+    TArray<FFlowPort> Groups[3];
+    const auto GroupAt = [&](int32 Slot)
+    {
+        return Slot < Shares.X ? 0 : Slot < Shares.X + Shares.Y ? 1 : 2;
+    };
+    const auto Split = [&](const auto& Self, FFlowPort Port, int32 First, int32 Count) -> bool
+    {
+        if (GroupAt(First) == GroupAt(First + Count - 1))
+        {
+            Groups[GroupAt(First)].Add(Port);
+            return true;
+        }
+        int32 BestBranches = 0;
+        int32 BestMixed = MAX_int32;
+        for (int32 Branches = 2; Branches <= 3; ++Branches)
+        {
+            if (Count % Branches != 0)
+                continue;
+            const int32 Width = Count / Branches;
+            int32 Mixed = 0;
+            for (int32 Offset = 0; Offset < Count; Offset += Width)
+                Mixed += GroupAt(First + Offset) != GroupAt(First + Offset + Width - 1) ? 1 : 0;
+            if (Mixed < BestMixed)
+            {
+                BestBranches = Branches;
+                BestMixed = Mixed;
+            }
+        }
+        if (!BestBranches)
+            return false;
+        const double EqualRates[] = {1.0, 1.0, 1.0};
+        const auto Ports = ExpandFlow(Port, true, BestBranches, 0, Item, MakeArrayView(EqualRates, BestBranches));
+        if (Ports.Num() != BestBranches)
+            return false;
+        const int32 Width = Count / BestBranches;
+        for (int32 Branch = 0; Branch < BestBranches; ++Branch)
+            if (!Self(Self, Ports[Branch], First + Branch * Width, Width))
+                return false;
+        return true;
+    };
+    if (!Split(Split, Root, 0, Shares.X + Shares.Y + Shares.Z))
+        return {};
+
+    for (const FFlowPort& Port : Groups[2])
+        if (!ConnectFlow(Port, Wrap(FindBeltPort(ReturnPorts, EFactoryConnectionDirection::FCD_INPUT)), Item, 0.0))
+            return {};
+
+    TArray<FFlowPort> Result;
+    for (int32 Group = 0; Group < 2; ++Group)
+    {
+        const auto& Ports = Groups[Group];
+        if (Ports.Num() == 1)
+        {
+            Result.Add(Ports[0]);
+            continue;
+        }
+        FVector Position = (Ports[0].Location() + Ports.Last().Location()) * 0.5;
+        Position.X -= 450.0;
+        Position.Y = Root.AisleY.Get(Position.Y) + Group * 260.0;
+        const auto MergePorts = SpawnSplitterOrMerger(Position, EBuildable::Merger);
+        const auto Out = Wrap(FindBeltPort(MergePorts, EFactoryConnectionDirection::FCD_OUTPUT));
+        if (!Out)
+            return {};
+        const int32 DirectFeeds = Ports.Num() <= 3 ? Ports.Num() : 2;
+        for (int32 Index = 0; Index < DirectFeeds; ++Index)
+            if (!ConnectFlow(Ports[Index], Wrap(FindBeltPort(MergePorts, EFactoryConnectionDirection::FCD_INPUT)), Item, 0.0))
+                return {};
+        if (DirectFeeds < Ports.Num())
+        {
+            // The remaining streams merge into the last inlet, leaving the main outlet free for the receiver.
+            const auto In = Wrap(FindBeltPort(MergePorts, EFactoryConnectionDirection::FCD_INPUT));
+            const int32 Remaining = Ports.Num() - DirectFeeds;
+            const auto Targets = ExpandFlow(In, false, Remaining, 0, Item);
+            if (Targets.Num() != Remaining)
+                return {};
+            for (int32 Index = 0; Index < Remaining; ++Index)
+                if (!ConnectFlow(Ports[DirectFeeds + Index], Targets[Index], Item, 0.0))
+                    return {};
+        }
+        Result.Add(Out);
+    }
+    return Result;
+}
+
+TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort Root, bool bSource, int32 Links,
+    int32 OverflowLinks, TSubclassOf<UFGItemDescriptor> Item, TConstArrayView<double> Rates)
+{
+    if (Links == 0)
+        return {};
     if (Links == 1)
         return {Root};
+
+    const bool bRateSplit = bSource && Root.Belt && Rates.Num() == Links;
+    const FIntVector Counts = bRateSplit ? SplitBeltRates(Rates) : FIntVector(0);
+    if (Production && bRateSplit && OverflowLinks == 0 && Counts.Z == 0)
+    {
+        const TConstArrayView<double> GroupRates[] = {Rates.Left(Counts.X), Rates.RightChop(Counts.X)};
+        const double Totals[] = {Algo::Accumulate(GroupRates[0], 0.0), Algo::Accumulate(GroupRates[1], 0.0)};
+        const int32 High = Totals[0] >= Totals[1] ? 0 : 1;
+        const double LowRate = Totals[1 - High];
+        const bool bLowIsMetered = GroupRates[1 - High].Num() == 1 && FindMeterBeltTier(LowRate, Production->BeltTier) > 0;
+        if (!bLowIsMetered && !FMath::IsNearlyEqual(Totals[High], LowRate, MinRate))
+        {
+            // Match the demand of whole groups before dividing either group among its destinations.
+            const FIntVector Shares = ChooseBeltShares(Totals[High], LowRate, Production->BeltCapacity);
+            if (Shares.X > 0)
+            {
+                auto Groups = ExpandWeightedBelt(Root, Item, Shares);
+                if (Groups.Num() != 2)
+                    return {};
+                if (High == 1)
+                    Groups.Swap(0, 1);
+                auto Ports = ExpandFlow(Groups[0], true, Counts.X, 0, Item, GroupRates[0]);
+                if (Ports.Num() != Counts.X)
+                    return {};
+                Ports.Append(ExpandFlow(Groups[1], true, Counts.Y, 0, Item, GroupRates[1]));
+                return Ports;
+            }
+        }
+    }
 
     TArray<FFlowPort> Ports;
     for (int32 Index = 0; Index < Links - 1; ++Index)
@@ -533,6 +831,7 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
         FFlowPort Trunk;
         FFlowPort First;
         FFlowPort Next;
+        FFlowPort Third;
         if (Root.Pipe)
         {
             auto Cross = SpawnPipeCross(Position);
@@ -571,6 +870,8 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
             UFGFactoryConnectionComponent::SortComponentList(Branches);
             First.Belt = Branches[0];
             Next.Belt = Branches[1];
+            if (Branches.Num() > 2)
+                Third.Belt = Branches[2];
             if (Smart)
             {
                 const auto Overflow = TSoftClassPtr<UFGItemDescriptor>(
@@ -583,13 +884,31 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
 
         Trunk.Floor = First.Floor = Next.Floor = Root.Floor;
         Trunk.AisleY = First.AisleY = Next.AisleY = Root.AisleY;
+        Third.Floor = Root.Floor;
+        Third.AisleY = Root.AisleY;
         const bool bConnected = bSource ? ConnectFlow(Root, Trunk, Item, 0) : ConnectFlow(Trunk, Root, Item, 0);
         if (!bConnected)
             return {};
         if (OverflowLinks > 0 && Index == 0)
         {
-            Ports = ExpandFlow(First, true, OverflowLinks, 0, Item);
-            Ports.Append(ExpandFlow(Next, true, Links - OverflowLinks, 0, Item));
+            const auto Overflows = Rates.IsEmpty() ? Rates : Rates.Left(OverflowLinks);
+            const auto Primary = Rates.IsEmpty() ? Rates : Rates.RightChop(OverflowLinks);
+            Ports = ExpandFlow(First, true, OverflowLinks, 0, Item, Overflows);
+            Ports.Append(ExpandFlow(Next, true, Links - OverflowLinks, 0, Item, Primary));
+            return Ports;
+        }
+        if (bRateSplit)
+        {
+            const FFlowPort Branches[] = {First, Next, Third};
+            int32 Start = 0;
+            for (int32 Branch = 0; Branch < 3 && Counts[Branch] > 0; ++Branch)
+            {
+                if (!Branches[Branch])
+                    return {};
+                Ports.Append(ExpandFlow(Branches[Branch], true, Counts[Branch], 0, Item,
+                                        Rates.Slice(Start, Counts[Branch])));
+                Start += Counts[Branch];
+            }
             return Ports;
         }
         Ports.Add(First);
@@ -786,7 +1105,15 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         }
 
         // Reserve production, storage and export rates before routing unwanted items to the resource sinks.
-        Sinks.StableSort([](const FEndpoint& A, const FEndpoint& B) { return !A.bResourceSink && B.bResourceSink; });
+        const auto NeedsRecyclingFeed = [&](const FEndpoint& Sink)
+        {
+            return Sink.Row != INDEX_NONE && Plan.Rows[Sink.Row].StartupStock.ItemClass == Item;
+        };
+        const auto SinkPriority = [&](const FEndpoint& Sink)
+        {
+            return NeedsRecyclingFeed(Sink) ? 0 : Sink.bResourceSink ? 2 : 1;
+        };
+        Sinks.StableSort([&](const FEndpoint& A, const FEndpoint& B) { return SinkPriority(A) < SinkPriority(B); });
         TArray<int32> SourceOrder;
         TSet<int32> ProducerRows;
         for (int32 Index = 0; Index < Sources.Num(); ++Index)
@@ -858,15 +1185,34 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
             }
             const auto IsResourceSink = [&](int32 Edge) { return Sinks[Edges[Edge].Sink].bResourceSink; };
             const bool bHasResourceSink = Source.Edges.ContainsByPredicate(IsResourceSink);
+            const bool bHasRecyclingFeed = Source.Edges.ContainsByPredicate([&](int32 Edge)
+            {
+                return NeedsRecyclingFeed(Sinks[Edges[Edge].Sink]);
+            });
             const auto UsesOverflow = [&](int32 Edge)
             {
-                return bHasResourceSink ? IsResourceSink(Edge) : Sinks[Edges[Edge].Sink].bExternal;
+                const auto& Sink = Sinks[Edges[Edge].Sink];
+                if (bHasRecyclingFeed)
+                    return !NeedsRecyclingFeed(Sink);
+                // A requested output must receive its planned share while upstream inventories fill.
+                return bHasResourceSink ? IsResourceSink(Edge) :
+                    Sink.bExternal && !Plan.RequestedProducts.Contains(Material);
             };
             const int32 OverflowLinks = Algo::CountIf(Source.Edges, UsesOverflow);
             const int32 Overflow = OverflowLinks > 0 && OverflowLinks < Source.Edges.Num() && !bPipe ? OverflowLinks : 0;
-            if (Overflow)
-                Source.Edges.StableSort([&](int32 A, int32 B) { return UsesOverflow(A) > UsesOverflow(B); });
-            const auto Ports = ExpandFlow(Source.Port, true, Source.Edges.Num(), Overflow, Item);
+            TArray<double> Rates;
+            if (!bPipe)
+            {
+                Source.Edges.StableSort([&](int32 A, int32 B)
+                {
+                    if (Overflow && UsesOverflow(A) != UsesOverflow(B))
+                        return UsesOverflow(A);
+                    return Edges[A].Rate > Edges[B].Rate;
+                });
+                for (int32 Edge : Source.Edges)
+                    Rates.Add(Edges[Edge].Rate);
+            }
+            const auto Ports = ExpandFlow(Source.Port, true, Source.Edges.Num(), Overflow, Item, Rates);
             if (Ports.Num() != Source.Edges.Num())
             {
                 OutError = FString::Printf(TEXT("Cannot split the %s supply"), *ItemName);
@@ -898,7 +1244,11 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 continue;
             const bool bMeter = !Plan.bNoValves && bPipe && (!bInternalFuel || FootprintLimit) &&
                                 Sources[Edge.Source].Edges.Num() > 1;
-            if (!ConnectFlow(Edge.From, Edge.To, Item, bMeter ? Edge.Rate : 0))
+            int32 MeterBeltTier = 0;
+            const auto& Branches = Sources[Edge.Source].Edges;
+            if (!bPipe && Branches.ContainsByPredicate([&](int32 Other) { return Edges[Other].Rate > Edge.Rate + MinRate; }))
+                MeterBeltTier = FindMeterBeltTier(Edge.Rate, Plan.BeltTier);
+            if (!ConnectFlow(Edge.From, Edge.To, Item, bMeter ? Edge.Rate : 0, MeterBeltTier))
             {
                 UE_LOG(LogFactorySpawner, Warning, TEXT("Logistics link failed for %s: %s to %s, at %.2f/min"),
                     *ItemName, *Edge.From.Location().ToCompactString(), *Edge.To.Location().ToCompactString(), Edge.Rate);

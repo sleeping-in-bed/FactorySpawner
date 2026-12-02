@@ -226,6 +226,41 @@ bool FBuildPlanGenerator::Generate(const FFactoryCommand& Request, FString& OutE
     if ((Production || FootprintLimit) &&
         !PlanLayout(Command, ResizedPlan ? &ResizedPlan.GetValue() : nullptr, Rows, Candidates, OutError))
         return false;
+
+    // Try a serial layout only as an alternative to a balanced tree, and only when each tap has an exact belt rate.
+    const auto& Prepared = Candidates.IsEmpty() ? Rows : Candidates[0].Rows;
+    bool bHasMeterableRow = false;
+    if (Production)
+        for (int32 Index = 0; Index < Prepared.Num() && !bHasMeterableRow; ++Index)
+        {
+            const int32 Count = Command.Rows[Index].Count;
+            if (Count < 4 || Prepared[Index].Input->Belt.IsEmpty())
+                continue;
+            for (const auto& Input : Production->Rows[Index].Inputs)
+            {
+                const auto Item = Production->Items.FindRef(Input.Item);
+                if (Item && UFGItemDescriptor::GetForm(Item) == EResourceForm::RF_SOLID &&
+                    FindMeterBeltTier(Input.PerMinute / Count, Production->BeltTier) > 0)
+                {
+                    bHasMeterableRow = true;
+                    break;
+                }
+            }
+        }
+    if (bHasMeterableRow)
+    {
+        if (Candidates.IsEmpty())
+            Candidates.Add({MoveTemp(Rows), MoveTemp(Floors), 0.0, true});
+        const int32 GroupedCount = Candidates.Num();
+        Candidates.Reserve(GroupedCount * 2);
+        for (int32 Index = 0; Index < GroupedCount; ++Index)
+        {
+            FLayoutCandidate Serial = Candidates[Index];
+            Serial.bBaseline = Serial.bBaseline && !Production->bMinimizeMaterials;
+            Serial.bMeteredRowFeeds = true;
+            Candidates.Add(MoveTemp(Serial));
+        }
+    }
     if (!Candidates.IsEmpty())
         return GenerateMeasuredBlueprint(Command, Candidates, bSave, OutError);
 
@@ -256,6 +291,7 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
         Trial.bUseMk2Pump = bUseMk2Pump;
         Trial.FootprintLimit = FootprintLimit;
         Trial.Floors = Candidate.Floors;
+        Trial.bMeteredRowFeeds = Candidate.bMeteredRowFeeds;
 
         FBlueprintMeasurement Measurement;
         FString Error;
@@ -266,8 +302,9 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
             continue;
         }
         const FVector Size = Measurement.Size / 100.0;
-        UE_LOG(LogFactorySpawner, Display, TEXT("Layout candidate %d floors: %.2f x %.2f x %.2f m, %.2f m of belt, %d lifts"),
-               Candidate.Floors.Num(), Size.X, Size.Y, Size.Z, Measurement.BeltLength / 100.0, Measurement.Lifts);
+        UE_LOG(LogFactorySpawner, Display, TEXT("Layout candidate %d floors, %s feed: %.2f x %.2f x %.2f m, %.2f m of belt, %d lifts"),
+               Candidate.Floors.Num(), Candidate.bMeteredRowFeeds ? TEXT("metered serial") : TEXT("grouped"),
+               Size.X, Size.Y, Size.Z, Measurement.BeltLength / 100.0, Measurement.Lifts);
         if (Candidate.bBaseline)
             SmallestBaselineArea = FMath::Min(SmallestBaselineArea, Measurement.Size.X * Measurement.Size.Y);
         if (bMinimizeMaterials)
@@ -292,7 +329,7 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
             Baseline = &Candidate;
     }
 
-    const FMeasuredCandidate* Best = Baseline;
+    const FMeasuredCandidate* Best = Baseline ? Baseline : &Valid[0];
     if (bMinimizeMaterials)
     {
         const auto IsCheaper = [&](const FBlueprintMeasurement& A, const FBlueprintMeasurement& B)
@@ -306,6 +343,8 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
             }
             if (A.TotalMaterials != B.TotalMaterials)
                 return A.TotalMaterials < B.TotalMaterials;
+            if (!FMath::IsNearlyEqual(A.BeltLength, B.BeltLength))
+                return A.BeltLength < B.BeltLength;
             return A.Size.X * A.Size.Y < B.Size.X * B.Size.Y;
         };
         for (const auto& Candidate : Valid)
@@ -345,15 +384,17 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
             const double Area = Size.X * Size.Y;
             const int32 FloorCount = Candidates[Candidate.Index].Floors.Num();
             if (bVertical)
-                return TTuple<int32, double, double>(0, Area, FloorCount);
-            return TTuple<int32, double, double>(Candidates[Candidate.Index].bLocalFuel ? 0 : 1, FloorCount, Area);
+                return TTuple<int32, double, double, double, int64>(0, Area, FloorCount, Candidate.Measurement.BeltLength,
+                                                                   Candidate.Measurement.TotalMaterials);
+            return TTuple<int32, double, double, double, int64>(Candidates[Candidate.Index].bLocalFuel ? 0 : 1, FloorCount,
+                Area, Candidate.Measurement.BeltLength, Candidate.Measurement.TotalMaterials);
         };
         Best = &Valid[0];
         for (const auto& Candidate : Valid)
             if (Score(Candidate) < Score(*Best))
                 Best = &Candidate;
     }
-    else
+    else if (Production && Production->MaxHeightMeters)
     {
         UE_LOG(LogFactorySpawner, Display, TEXT("Vertical layout selected: %d floors, maxHeight %d m"),
                Candidates[Best->Index].Floors.Num(), Production->MaxHeightMeters.GetValue());
@@ -375,6 +416,7 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
 
     FLayoutCandidate& Winner = Candidates[Best->Index];
     Floors = MoveTemp(Winner.Floors);
+    bMeteredRowFeeds = Winner.bMeteredRowFeeds;
     FBlueprintMeasurement Measurement;
     return GenerateBlueprint(Command, Winner.Rows, true, Measurement, OutError,
                              bMinimizeMaterials ? &Best->Measurement : nullptr);
@@ -773,6 +815,9 @@ void FBuildPlanGenerator::PlaceMachines(const FFactoryCommandToken& RowConfig, T
     ConnectionQueue.PipeInput.Empty();
     ConnectionQueue.PipeOutput.Empty();
 
+    TArray<TArray<FMachineBeltInlet>> ProductionInlets;
+    if (Recipe && RowConfig.MachineType != EBuildable::ResourceSink)
+        ProductionInlets.SetNum(InputConnections.Belt.Num());
     for (int32 i = 0; i < RowConfig.Count && !bBuildFailed; ++i)
     {
         const int32 BiomassLane = BiomassOffset == INDEX_NONE ? INDEX_NONE
@@ -781,16 +826,51 @@ void FBuildPlanGenerator::PlaceMachines(const FFactoryCommandToken& RowConfig, T
         const bool bNewSection = Lane != INDEX_NONE && (i == 0 || Lane != (*PipeLanes)[i - 1]);
         CalculateMachineSetup(RowConfig.MachineType, Recipe, RowConfig.ClockPercent, Width, Length,
                               InputConnections, OutputConnections, i == 0, i % 2 == 0, i == RowConfig.Count - 1,
-                              BiomassLane, Lane, bNewSection);
+                              BiomassLane, Lane, bNewSection, ProductionInlets);
         XCursor += bRowTurned ? -Width : Width;
     }
+
+    if (bBuildFailed)
+        return;
+    auto& RowInputs = RowConveyors.Last().Inputs;
+    for (auto& Inlets : ProductionInlets)
+    {
+        auto* MachinePort = Inlets[0].Port;
+        const int32 PreviousCount = RowInputs.Num();
+        RecordRowPort(MachinePort, {MachinePort}, EFactoryConnectionDirection::FCD_INPUT,
+                      Recipe.GetDefaultObject()->GetIngredients(), RowInputs);
+        if (RowInputs.Num() == PreviousCount)
+            continue;
+        Inlets.Sort([](const FMachineBeltInlet& A, const FMachineBeltInlet& B)
+        {
+            return A.SplitterPosition.X < B.SplitterPosition.X;
+        });
+        double RatePerMachine = 0.0;
+        if (Production)
+        {
+            const auto& Demands = Production->Rows[RowConveyors.Num() - 1].Inputs;
+            const FString ItemName = RowInputs.Last().Item->GetName();
+            if (const auto* Demand = Demands.FindByPredicate([&](const FProductionAmount& Amount) { return Amount.Item == ItemName; }))
+                RatePerMachine = Demand->PerMinute / Inlets.Num();
+        }
+        const int32 ManifoldTier = bMeteredRowFeeds && Inlets.Num() >= 4
+            ? FindMeterBeltTier(RatePerMachine, Production->BeltTier) : 0;
+        RowInputs.Last().Connection = BuildRowBeltInlet(Inlets, RatePerMachine, ManifoldTier);
+        if (!RowInputs.Last().Connection)
+        {
+            bBuildFailed = true;
+            return;
+        }
+    }
 }
+
 void FBuildPlanGenerator::CalculateMachineSetup(EBuildable MachineType, TSubclassOf<UFGRecipe> Recipe,
                                                 const TOptional<float>& Underclock, double Width, int32 Length,
                                                 const FMachineConnections& InputConnections,
                                                 const FMachineConnections& OutputConnections, bool bFirstUnitInRow,
                                                 bool bEvenIndex, bool bLastIndex, int32 BiomassLane,
-                                                int32 GeneratorPipeLane, bool bNewPipeSection)
+                                                int32 GeneratorPipeLane, bool bNewPipeSection,
+                                                TArray<TArray<FMachineBeltInlet>>& ProductionInlets)
 {
     UFGPowerConnectionComponent* MachinePowerConn;
     TArray<UFGFactoryConnectionComponent*> MachineBeltConn;
@@ -853,15 +933,26 @@ void FBuildPlanGenerator::CalculateMachineSetup(EBuildable MachineType, TSubclas
         return;
     }
 
-    for (const FConnector& Conn : InputConnections.Belt)
+    for (int32 PortIndex = 0; PortIndex < InputConnections.Belt.Num(); ++PortIndex)
     {
+        const FConnector& Conn = InputConnections.Belt[PortIndex];
+        const FVector Loc = Relative(Conn.LocationX * 100, -InputConnections.Length * 100 + 200, 100 + Conn.LocationY * 100);
+        if (ProductionInlets.IsValidIndex(PortIndex))
+        {
+            if (!MachineBeltConn.IsValidIndex(Conn.Index))
+            {
+                bBuildFailed = true;
+                return;
+            }
+            ProductionInlets[PortIndex].Add({MachineBeltConn[Conn.Index], Loc});
+            continue;
+        }
         if (bUseMachinePorts && MachineBeltConn.IsValidIndex(Conn.Index))
         {
             RecordRowPort(MachineBeltConn[Conn.Index], {MachineBeltConn[Conn.Index]}, EFactoryConnectionDirection::FCD_INPUT,
                           Recipe.GetDefaultObject()->GetIngredients(), RowConveyors.Last().Inputs);
             continue;
         }
-        FVector Loc = Relative(Conn.LocationX * 100, -InputConnections.Length * 100 + 200, 100 + Conn.LocationY * 100);
         TArray<UFGFactoryConnectionComponent*> Splitter = SpawnSplitterOrMerger(Loc, EBuildable::Splitter, bRowTurned);
         if (Splitter.Num() < 4 || !MachineBeltConn.IsValidIndex(Conn.Index))
         {
@@ -1638,10 +1729,10 @@ bool FBuildPlanGenerator::ConnectRows(const FFactoryCommand& Command, const TArr
 bool FBuildPlanGenerator::ConnectRowConveyors(UFGFactoryConnectionComponent* From,
                                                UFGFactoryConnectionComponent* To, double ShaftX, bool bCrossFloor,
                                                TOptional<double> FromAisleY, TOptional<double> ToAisleY,
-                                               TOptional<double> InteriorShaftY, bool bShortApproach)
+                                               TOptional<double> InteriorShaftY, bool bShortApproach, int32 InletBeltTier)
 {
     if (!bCrossFloor)
-        return SpawnBeltAndConnect(From, To, ShaftX, FromAisleY, ToAisleY, bShortApproach);
+        return SpawnBeltAndConnect(From, To, ShaftX, FromAisleY, ToAisleY, bShortApproach, InletBeltTier);
 
     const FVector FromLocation = From->GetComponentLocation();
     const FVector ToLocation = To->GetComponentLocation();
@@ -1672,7 +1763,8 @@ bool FBuildPlanGenerator::ConnectRowConveyors(UFGFactoryConnectionComponent* Fro
             return false;
         const bool bLeaveAisle = Section == 0 && FromAisleY && !CanRunBeltDirectly(Previous, Lift->GetConnection0());
         if (!SpawnBeltAndConnect(Previous, Lift->GetConnection0(),
-            bLeaveAisle ? TOptional<double>(X) : TOptional<double>(), bLeaveAisle ? FromAisleY : TOptional<double>(), {}, bShortApproach))
+            bLeaveAisle ? TOptional<double>(X) : TOptional<double>(), bLeaveAisle ? FromAisleY : TOptional<double>(),
+            {}, bShortApproach, Section == 0 ? InletBeltTier : 0))
             return false;
         LastShaftX = X;
         Previous = Lift->GetConnection1();
