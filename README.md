@@ -145,7 +145,7 @@ https://ficsit.app/mod/FactorySpawner
 
 ### 在厂内处理副产物
 
-用 `sink 物品` 将多余的固体副产物接进蓝图内的 AWESOME 回收器。同一条命令可写多个 `sink`。模组先安排厂内用料和目标产量，再处理余量。同一物品不可同时指定 `sink` 和 `export`。回收器按传送带运力分配，接入厂内电网，每台用电 30 MW。
+用 `sink 物品` 将多余的固体副产物接进蓝图内的 AWESOME 回收器。同一条命令可写多个 `sink`。模组先安排厂内用料和目标产量，再处理余量。同一物品不可同时指定 `sink` 和 `export`。所有待回收的固体可合流共用回收器，按总流量和传送带运力计算台数。回收器接入厂内电网，每台用电 30 MW。
 
 ```text
 /FactorySpawner build HeavyOilResidue=40, recipe HeavyOilResidue=Alternate_HeavyOilResidue, sink PolymerResin

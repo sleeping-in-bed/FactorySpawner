@@ -786,13 +786,6 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     TargetIds.Sort();
 
     TArray<FProductionOrder> Orders;
-    struct FResourceSinkDemand
-    {
-        FString Item;
-        double Rate;
-        int32 Line;
-    };
-    TArray<FResourceSinkDemand> SinkDemands;
     const auto RouteDiscardedProducts = [&](const FProductionRequest& LineRequest, TArray<FProductionOrder>& LineOrders,
                                              TMap<FString, double>& Outputs, int32 Line)
     {
@@ -808,14 +801,6 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
                     Outputs.Remove(Item);
             }
             return FMath::Max(0.0, Surplus);
-        };
-        const auto SinkMaterial = [&](const FString& Item, double Rate)
-        {
-            if (Rate > Epsilon)
-            {
-                SinkDemands.Add({Item, Rate, Line});
-                Plan.SunkByproducts.FindOrAdd(Item) += Rate;
-            }
         };
         double CokeRate = 0;
         if (Request.bSinkResidueAsCoke)
@@ -848,7 +833,9 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         for (const FString& Item : Materials)
         {
             const double NetSurplus = Resolved.SinkByproducts.Contains(Item) ? TakeSurplus(Item) : 0.0;
-            SinkMaterial(Item, NetSurplus + (Item == Coke ? CokeRate : 0.0));
+            const double Rate = NetSurplus + (Item == Coke ? CokeRate : 0.0);
+            if (Rate > Epsilon)
+                Plan.SunkByproducts.FindOrAdd(Item) += Rate;
         }
         return true;
     };
@@ -1080,7 +1067,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         Plan.Rows.AddDefaulted();
         Remaining -= Row.Count;
     }
-    if (!SinkDemands.IsEmpty())
+    if (!Plan.SunkByproducts.IsEmpty())
     {
         const auto SinkClass = Cache->GetBuildableClass<AFGBuildableFactory>(EBuildable::ResourceSink);
         if (!SinkClass || !Available.ContainsByPredicate([](const auto& Class)
@@ -1090,18 +1077,27 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             return false;
         }
         const double Power = SinkClass.GetDefaultObject()->GetDefaultProducingPowerConsumption();
-        for (const FResourceSinkDemand& Demand : SinkDemands)
+        TArray<FString> ItemsToSink;
+        Plan.SunkByproducts.GetKeys(ItemsToSink);
+        ItemsToSink.Sort();
+        double Space = 0;
+        for (const FString& Item : ItemsToSink)
         {
-            for (double Remaining = Demand.Rate; Remaining > Epsilon; Remaining -= Plan.BeltCapacity)
+            for (double Remaining = Plan.SunkByproducts.FindChecked(Item); Remaining > Epsilon;)
             {
-                auto& Row = Command.Rows.AddDefaulted_GetRef();
-                Row.Count = 1;
-                Row.MachineType = EBuildable::ResourceSink;
-                auto& Flow = Plan.Rows.AddDefaulted_GetRef();
-                Flow.Line = Demand.Line;
-                Flow.bResourceSink = true;
-                Flow.Inputs.Add({Demand.Item, FMath::Min(Remaining, Plan.BeltCapacity)});
-                Plan.PeakPowerMW += Power;
+                if (Space <= Epsilon)
+                {
+                    auto& Row = Command.Rows.AddDefaulted_GetRef();
+                    Row.Count = 1;
+                    Row.MachineType = EBuildable::ResourceSink;
+                    Plan.Rows.AddDefaulted_GetRef().bResourceSink = true;
+                    Plan.PeakPowerMW += Power;
+                    Space = Plan.BeltCapacity;
+                }
+                const double Rate = FMath::Min(Remaining, Space);
+                Plan.Rows.Last().Inputs.Add({Item, Rate});
+                Space -= Rate;
+                Remaining -= Rate;
             }
         }
     }

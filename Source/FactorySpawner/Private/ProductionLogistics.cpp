@@ -623,6 +623,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         FFlowPort To;
     };
 
+    TMap<int32, TArray<FFlowPort>> ResourceSinkFeeds;
     TSet<FString> MaterialSet;
     for (const auto& Row : Plan.Rows)
     {
@@ -830,7 +831,9 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 if (Sink.Remaining <= MinRate)
                     break;
                 auto& Source = Sources[SourceIndex];
-                if (Source.Line != Sink.Line || Source.Remaining <= MinRate || (!Sink.bExternal &&
+                // Shared resource sinks take only leftover factory output, after all line-specific consumers.
+                const bool bEligibleSource = Sink.bResourceSink ? !Source.bExternal : Source.Line == Sink.Line;
+                if (!bEligibleSource || Source.Remaining <= MinRate || (!Sink.bExternal &&
                     (Source.bExportOnly || Source.Row == Sink.Row)))
                     continue;
                 const double Rate = FMath::Min(Sink.Remaining, Source.Remaining);
@@ -874,6 +877,12 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         }
         for (auto& Sink : Sinks)
         {
+            if (Sink.bResourceSink)
+            {
+                for (const int32 EdgeIndex : Sink.Edges)
+                    ResourceSinkFeeds.FindOrAdd(Sink.Row).Add(Edges[EdgeIndex].From);
+                continue;
+            }
             const auto Ports = ExpandFlow(Sink.Port, false, Sink.Edges.Num(), 0, Item);
             if (Ports.Num() != Sink.Edges.Num())
             {
@@ -885,6 +894,8 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         }
         for (const FEdge& Edge : Edges)
         {
+            if (Sinks[Edge.Sink].bResourceSink)
+                continue;
             const bool bMeter = !Plan.bNoValves && bPipe && (!bInternalFuel || FootprintLimit) &&
                                 Sources[Edge.Source].Edges.Num() > 1;
             if (!ConnectFlow(Edge.From, Edge.To, Item, bMeter ? Edge.Rate : 0))
@@ -895,6 +906,25 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 return false;
             }
         }
+    }
+
+    // Merge solid byproducts once per physical sink inlet, including different items from independent lines.
+    for (const auto& Feed : ResourceSinkFeeds)
+    {
+        const auto& Ports = RowConveyors[Feed.Key];
+        const auto Inputs = ExpandFlow({Ports.Inputs[0].Connection, nullptr, Ports.Floor, Ports.InputAisleY},
+                                       false, Feed.Value.Num(), 0, nullptr);
+        if (Inputs.Num() != Feed.Value.Num())
+        {
+            OutError = TEXT("Cannot merge the belts into the AWESOME Sink.");
+            return false;
+        }
+        for (int32 Index = 0; Index < Inputs.Num(); ++Index)
+            if (!ConnectFlow(Feed.Value[Index], Inputs[Index], nullptr, 0))
+            {
+                OutError = TEXT("Cannot connect a byproduct belt to the AWESOME Sink.");
+                return false;
+            }
     }
     return true;
 }

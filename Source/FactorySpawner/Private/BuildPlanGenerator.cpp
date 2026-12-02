@@ -847,7 +847,8 @@ void FBuildPlanGenerator::CalculateMachineSetup(EBuildable MachineType, TSubclas
         if (!Inlet)
             bBuildFailed = true;
         else
-            RowConveyors.Last().Inputs.Add({Production->Items.FindChecked(Production->Rows[RowConveyors.Num() - 1].Inputs[0].Item), *Inlet});
+            for (const auto& Input : Production->Rows[RowConveyors.Num() - 1].Inputs)
+                RowConveyors.Last().Inputs.Add({Production->Items.FindChecked(Input.Item), *Inlet});
         return;
     }
 
