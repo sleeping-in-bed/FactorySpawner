@@ -1,138 +1,191 @@
-# Factory Spawner
+# FactorySpawner
 
-https://ficsit.app/mod/FactorySpawner
+FactorySpawner 是《幸福工厂》的自动工厂蓝图 Mod。输入目标产量或指定机器台数后，它会选配方、排楼层、接好传送带、管道和电线，再把结果保存到当前存档的蓝图库。可以限制整张蓝图的占地，也可以在候选布局里选建材用量最少的一种。
 
-**2.3.0 版 · 适配《幸福工厂》1.2（2026-06-15）**
+## 开发约定
 
-- 适配《幸福工厂》1.2 和 SML 3.12（虚幻引擎 5.6）。
+### 目录和重要文件
 
-**2.2.0 版 · 发布于 2025-12-24**
+下面是重构完成后的目标目录。当前代码还沿用原有目录，`ProductionSolver`、`LogisticsPlan` 和仓库根目录的独立测试等会随重构落地。
 
-使用 [MIT 许可证](LICENSE)。
+维护这棵树时，只列目录和能说明职责、调用入口或构建方式的代表文件。新增普通实现文件、头文件或测试时，用所属目录的说明表达它的归属。只有目录边界、关键入口或构建方式变化时才更新文件树。
 
-## 2.2.0 新增功能
+~~~text
+FactorySpawner/
+├── FactorySpawner.uplugin
+├── Config/
+├── Content/
+├── Images/
+├── Resources/
+├── Source/
+│   └── FactorySpawner/
+│       ├── FactorySpawner.Build.cs
+│       └── Private/
+│           ├── FactorySpawner.cpp
+│           ├── BuildPlanTypes.h
+│           ├── Commands/
+│           │   ├── FactorySpawnerChat.cpp
+│           │   ├── FactoryCommandParser.cpp
+│           │   └── BlueprintHttpServer.cpp
+│           ├── Production/
+│           │   ├── ProductionSolver.h
+│           │   ├── ProductionSolver.cpp
+│           │   ├── ProductionPlan.cpp
+│           │   └── BuildableCache.cpp
+│           ├── Layout/
+│           │   └── ProductionLayout.cpp
+│           ├── Logistics/
+│           │   ├── LogisticsPlan.cpp
+│           │   ├── ProductionLogistics.cpp
+│           │   ├── GeneratorPipes.cpp
+│           │   └── Supermarket.cpp
+│           ├── Blueprints/
+│           │   ├── BuildPlanGenerator.cpp
+│           │   ├── BlueprintMeasurement.cpp
+│           │   └── BlueprintSave.cpp
+│           └── Tests/
+├── Tests/
+│   └── ProductionSolver/
+│       ├── CMakeLists.txt
+│       └── ProductionSolverTest.cpp
+├── README.md
+├── COMMANDS.zh-CN.md
+└── LICENSE
+~~~
 
-- 支持燃煤发电机、燃油发电机和核电站。
-- 可以用游戏内显示名称或内部 ID 指定配方。例如，`IronIngot` 和 `IngotIron` 都可用于指定铁锭配方。
+| 目录或文件 | 职责 |
+| --- | --- |
+| `FactorySpawner.uplugin` | 声明插件名称、版本、运行时模块和 SML 依赖。 |
+| `Config` | Unreal 和 Alpakit 的配置。`PluginSettings.ini` 把 `Resources` 带入发布包。`AccessTransformers.ini` 用于声明游戏 C++ 成员的访问规则，目前只有节标题。 |
+| `Content` | 游戏加载的 Unreal 资产。`RootGameWorld_FactorySpawner.uasset` 在存档加载时注册聊天命令。 |
+| `Images`、`Resources` | 分别存放 README 的演示图和游戏 Mod 列表的图标。 |
+| `Source/FactorySpawner`、`FactorySpawner.Build.cs` | Unreal 模块源码。`Build.cs` 声明 Unreal、FactoryGame 和 SML 等编译依赖。 |
+| `Private`、`FactorySpawner.cpp`、`BuildPlanTypes.h` | `Private` 收纳模块内部的头文件和实现，按职责将对应的 `.h` 和 `.cpp` 放在一起。`FactorySpawner.cpp` 注册模块并清理服务。`BuildPlanTypes.h` 放机器类型和命令数据等共用结构。有其他 Unreal C++ 模块需要引用的接口时再设 `Public`。 |
+| `Commands` | `FactorySpawnerChat.cpp` 接聊天和命令文件，`FactoryCommandParser.cpp` 解析手动机器排。`BlueprintHttpServer.cpp` 接本机 API 请求，将任务排入同一个游戏内执行入口。 |
+| `Production` | `BuildableCache.cpp` 查询已解锁的建筑和配方，`ProductionPlan.cpp` 把 Unreal 的数据转给求解器。`ProductionSolver.h/.cpp` 用标准 C++ 定义输入输出并计算配方、台数、时钟和流量。 |
+| `Layout` | `ProductionLayout.cpp` 读取机器尺寸、接口和净空，拆分机器排、分配楼层、计算位置并给出候选布局。 |
+| `Logistics` | `LogisticsPlan.cpp` 分配各出口和入口之间的流量。`ProductionLogistics.cpp` 实际搭建带、管和电路。`GeneratorPipes.cpp` 处理发电机流体管网，`Supermarket.cpp` 处理仓储和补货线路。 |
+| `Blueprints` | `BuildPlanGenerator.cpp` 串起试搭、选方案和生成。`BlueprintMeasurement.cpp` 测量完工布局和材料，`BlueprintSave.cpp` 通过游戏接口保存。名称、图标和蓝图说明也归在这里。 |
+| `Private/Tests`、`Tests/ProductionSolver` | 前者使用 Unreal 自动化测试覆盖命令和游戏侧逻辑。后者是规划中的独立测试，`CMakeLists.txt` 用 CMake 编译 Mod 使用的同一份求解器，`ProductionSolverTest.cpp` 验证纯计算结果。 |
+| `README.md`、`COMMANDS.zh-CN.md`、`LICENSE` | 分别维护使用说明和开发规格、物品及配方 ID 对照、许可条款。 |
 
-## 2.1.0 新增功能
+### 编码与注释规范
 
-- 支持传送带升降机，方便生成紧凑的多层蓝图。升降机等级与传送带一致。
-- 新增打包机、转换器、粒子加速器和量子编码器。
+1. 注释用简体中文。代码标识符、Unreal API 名、命令参数、协议字段名和必要的英文术语沿用原文。
+2. 每个结构体、类、枚举及其字段、枚举值都用 `///` 说明用途和含义。涉及尺寸、流量、功率、时间、数量或外部字段时，写明单位、字段映射和取值约束。
+3. 每个具名 C++ 函数或方法的定义上方用 `///` 写中文文档注释，包括构造函数、析构函数、私有方法、覆写方法和测试函数。说明它做什么，必要时写明输入约束、输出、失败条件和副作用。有单独头文件声明的接口，可以在那里说明调用者需要知道的约定。
+4. 函数内部用 `//` 解释局部决策、设计原因和业务约束。重点写清游戏线程、Unreal 对象生命周期、临时建筑清理、坐标换算、流量精度和布局取舍。
+5. 测试注释说明验证的场景、边界和预期结果。断言已经能直接表达的判断交给断言本身。
+6. 改代码时一起更新注释。删掉过时、错误和重复的说明。修改历史由 Git 记录。
 
-## 2.0.0 新增功能
+### 构建和测试
 
-- 支持通过游戏内聊天命令生成蓝图。
-- 自动使用已解锁的最高传送带等级（Mk.1–Mk.6）。
-- 解锁二级管道后自动使用二级管道。
-- 可通过 `beltTier {number}` 手动指定传送带等级。
+- 将 Mod 放在 SML 工程的 `Mods/FactorySpawner`，在该工程中编译并用 Alpakit 打包。现有 Unreal 自动化测试覆盖命令解析、配方求解、循环启动库存和布局成本。
+- 求解器拆出后，用标准 C++ 和根目录的 CMake 测试对比配方选择、台数、时钟、进出料和启动库存。改布局或物流时，用同样的命令在测试存档生成蓝图，核对占地、材料和连接。管网供液和断开启动电后的稳定性在实际游戏里验收。
 
----
+## 使用方法
 
-**Factory Spawner** 是《幸福工厂》的自动蓝图生成模组。输入目标产量或机器数量，模组会安排机器和配方，接好传送带、管道和电线，再把成品布局保存为游戏蓝图。
+### 快速上手
 
-- 按产量规划整条产线，也可以按台数和楼层指定机器。
-- 自动放置分流器、合流器和升降机，连接产线与对外接口。
-- 自动铺设内部电线，留出对外接电点。
+载入存档，在游戏聊天框输入命令并回车。单独输入 `/FactorySpawner` 可以查看用法。各机器排、产量目标和附加选项之间用英文逗号分隔。
 
----
-
-# 使用方法
-
-[中文命令手册与物品对照](COMMANDS.zh-CN.md)
-
-## 快速上手
-
-打开游戏内聊天框，输入下面的命令即可生成铁板产线。
-
-```bash
+~~~text
 /FactorySpawner 2 Smelter IngotIron, 3 Constructor IronPlate
-```
+/FactorySpawner plan Rotor=10
+/FactorySpawner build Rotor=10
+/FactorySpawner build Rotor=10, Motor=5
+~~~
 
-生成的蓝图按机器排自动命名。聊天框会显示名称，可以按名称在建造菜单的蓝图栏中查找。
+第一条按台数摆两台冶炼站和三台构筑站。`plan` 预览配方、台数、外部进出料和预计用电。`build` 生成蓝图。完成后按聊天里显示的名称，到建造菜单的蓝图栏查找。
 
-![蓝图示例截图](https://raw.githubusercontent.com/uniqueSimon/FactorySpawner/refs/heads/master/Images/screenshot.PNG)
+放下蓝图后，按标牌接入原料、水或其他流体，再接通标为 `FACTORY POWER IN` 的电线杆。给成品和副产物留出畅通的出口。供液入口需要有足够扬程。
 
-## 按台数指定机器
+[COMMANDS.zh-CN.md](COMMANDS.zh-CN.md) 仅维护游戏物品的中英文名、形态、物品 ID 和配方 ID 对照表。命令语法、参数、示例和操作说明统一维护在本 README。加新物品或更正 ID 时更新对照表，加新命令或改用法时更新这里。
 
-```bash
-/FactorySpawner {number} {machine type} {recipe} {underclock}
-```
+![蓝图示例截图](Images/screenshot.PNG)
 
-输入时用实际值替换花括号里的内容。
+### 按台数生成机器排
 
-- `number` 为一排的机器台数。
-- `machine type` 为机器类型。可用值包括 `Smelter`、`Constructor`、`Assembler`、`Foundry`、`Manufacturer`、`Refinery`、`Blender`、`Packager`、`Converter`、`ParticleAccelerator`、`QuantumEncoder`、`BiomassGenerator`、`CoalGenerator`、`FuelGenerator` 和 `NuclearReactor`。
-- `recipe` 为可选配方，例如 `IngotIron`、`IronPlate`、`Motor` 或 `Computer`。
-- `underclock` 为可选的降频百分比，必须大于 0 且小于 100。省略时使用 100%。
+格式为 `/FactorySpawner 台数 机器类型 [配方] [时钟百分比] [floor=N], ...`。方括号内可省略。每组台数为正整数，配方位置接收一个词元，优先填写配方 ID。指定了配方的制造设备可以填写大于 0 且小于 100 的时钟百分比，例如 `75%`，省略时使用默认时钟。`floor=N` 放在机器组末尾，范围 1–8，默认第 1 层。
 
-多排机器用英文逗号分隔。每组参数生成一排机器。
+| 设备 | 机器类型参数 |
+| --- | --- |
+| 冶炼站 | `Smelter` |
+| 构筑站 | `Constructor` |
+| 装配站 | `Assembler` |
+| 铸造站 | `Foundry` |
+| 制造站 | `Manufacturer` |
+| 精炼站 | `Refinery`、`OilRefinery` |
+| 混料站 | `Blender` |
+| 灌装站 | `Packager` |
+| 转化站 | `Converter` |
+| 粒子加速站 | `ParticleAccelerator`、`Accelerator`、`HadronCollider` |
+| 量子编码站 | `QuantumEncoder`、`Encoder` |
+| 生物质燃烧炉（传送带供料） | `BiomassGenerator` |
+| 煤炭发电机 | `CoalGenerator` |
+| 燃油发电机 | `FuelGenerator` |
+| 核电站 | `NuclearReactor`、`NuclearPowerPlant` |
 
-```bash
-/FactorySpawner {number 1} {machine type 1} {recipe 1}, {number 2} {machine type 2} {recipe 2}
-```
-
----
-
-# 命令示例
-
-下面的命令创建 **2 台熔炉**生产铁锭，再用 **3 台构造器**生产铁板，自动连接传送带和电线。
-
-```bash
-/FactorySpawner 2 Smelter IngotIron, 3 Constructor IronPlate
-```
-
-下面是截图用到的命令。机器组省略了配方参数。
-
-```bash
+~~~text
+/FactorySpawner 3 Assembler Rotor 75%, 2 Constructor IronRod floor=1, beltTier 3
+/FactorySpawner 2 Smelter IngotIron, 3 Constructor IronPlate, beltTier 3
+/FactorySpawner 2 Smelter IngotIron floor=1, 3 Constructor IronPlate floor=2, beltTier 3
 /FactorySpawner 12 Smelter, 10 Constructor, 5 Foundry, 10 Constructor, 4 Assembler, 3 Manufacturer
-```
+~~~
 
-## 按产量规划工厂
+末条命令使用了示例截图中的机器排，全部省略了配方。手动排机器还支持 `floorHeight`、`beltTier`、`maxFootprint`、`portSide`、`noFoundations`、`noSigns`、`name`、`icon` 和燃油发电机使用的 `fuel`。
 
-用 `plan` 预览输入、输出和预计机器用电，用 `build` 生成蓝图。
+### 按产量规划产线
 
-```text
+`plan` 和 `build` 的目标写成 `物品=每分钟产量`，产量可以是正小数。固体单位为件/分钟，液体和气体单位为 m³/分钟。物品可用当前游戏语言的显示名、短 ID 或完整类名，例如 `转子`、`Rotor`、`Desc_Rotor_C`。名称重合时用 ID。`floor` 按配方定位，选了替代配方就填写该替代配方的 ID。
+
+| 参数 | 用途 |
+| --- | --- |
+| `Rotor=10` | 每分钟产 10 个转子，可同时指定多个产物。 |
+| `import IronScrew` | 从外部输入螺丝。矿石等原始资源默认外供。 |
+| `recipe Rotor=Alternate_Rotor` | 为转子手动指定钢制转子配方。 |
+| `recommendedAlts`、`pureAlts`、`complexAlts` | 启用可叠加的替代配方预设。 |
+| `allowLockedRecipes` | 允许本条命令手动指定或所选预设使用未解锁配方。游戏内的解锁状态仍由存档管理。 |
+| `export HeavyOilResidue` | 将指定副产物外送，并从厂内回用中排除。 |
+| `floor Rotor=2` | 将使用 `Rotor` 配方的机器固定在第 2 层，范围 1–8。 |
+| `floorHeight 32` | 相邻楼层最小间距，范围 16–64 米。按台数默认 32 米，按产量省略时按设备净空排布。 |
+| `beltTier 3` | 主传送带和升降机使用 Mk.3，范围 1–6。省略时用已解锁的最高等级。管道独立选择等级。 |
+| `compact` | 使用紧凑间距和净空，尝试更小的布局。 |
+| `vertical`、`maxHeight 120` | 尝试垂直布局并限制完工总高度。`maxHeight` 需要和 `vertical` 一起用，单位为正整数米，默认 120 米。 |
+| `maxFootprint 100x100` | 限制完工蓝图的宽 × 长，使用两个正整数米。 |
+| `minMaterials`、`minMaterials IronPlate` | 比较试搭成功的候选。后者优先选铁板用量最少的方案。 |
+| `portSide left` / `portSide right` | 指定对外输入、输出和接电点放哪侧，默认右侧。 |
+| `noFoundations` | 省略楼层地基、接口平台和顶盖。 |
+| `noSigns` | 省略接口和仓储标牌。 |
+| `noValves` | 省略产线分流支路的限流阀，保留管路和所需增压泵。 |
+| `burnFuel`、`burnResidualFuel` | 用厂内产出的普通燃料发电，或把剩余重油残渣炼成燃料后发电。两项选一，需要已解锁的发电设备。 |
+| `sink PolymerResin` | 将指定的可回收固体余量送入厂内 AWESOME 回收器，可指定多种物品。 |
+| `sink HeavyOilResidue as PetroleumCoke` | 将剩余重油残渣转成石油焦再回收，需要已解锁的石油焦配方和回收器。 |
+| `supermarket` | 启用超市蓝图，按成品分产线，集中入库存放。 |
+| `storage standard` / `storage industrial` | 选择超市的集装箱，默认工业级。 |
+| `supply OreIron=270` | 在超市模式下，为外接铁矿指定每分钟 270 个的计划供料量。 |
+| `name 我的产线`、`icon IronPlate` | 指定蓝图名称和图标，也适用于按台数生成。 |
+
+~~~text
 /FactorySpawner plan IronPlateReinforced=5
-/FactorySpawner build Motor=20, Stator=10, import SteelPipe, floorHeight 40
-/FactorySpawner build Plastic=20, export HeavyOilResidue
 /FactorySpawner plan SpaceElevatorPart_12=1
+/FactorySpawner build Motor=20, Stator=10, import SteelPipe, floorHeight 40
+/FactorySpawner build Rotor=10, recipe Rotor=Rotor, floor Rotor=2
+/FactorySpawner build Plastic=20, export HeavyOilResidue
 /FactorySpawner build IronPlateReinforced=10, compact, noFoundations, noSigns
+/FactorySpawner build IronPlateReinforced=100, compact, noFoundations, noSigns
+/FactorySpawner build IronPlateReinforced=100, compact, beltTier 4, maxFootprint 100x100
 /FactorySpawner build SpaceElevatorPart_12=10, vertical, maxHeight 1000, noFoundations
-```
+~~~
 
-目标产量和接口流量均按分钟计算，固体用件/分钟，流体用 m³/分钟。物品可用当前游戏语言的显示名称或内部 ID，例如用 `SpaceElevatorPart_12=1` 生成每分钟生产 1 个 AI 拓展伺服器的蓝图。各设置用英文逗号分隔。
+`SpaceElevatorPart_12=1` 表示每分钟产 1 个 AI 拓展伺服器。`plan` 带占地限制、超市或省材料选项时，也会试搭布局并测量。用下面一对命令分别查看建材和保存蓝图。
 
-- `import Item` 从外部供应指定物品。
-- `recipe Item=RecipeName` 为指定物品选择配方，可以选原版配方或替代配方。
-- `export Item` 将指定物品的副产量外送，供其他工厂使用。
-- `floor RecipeName=3` 把使用指定配方的机器安排到第 3 层。
-- `floorHeight 48` 将最小层距设为 48 米。`beltTier 5` 选择五级传送带和升降机。
-- `minMaterials` 比较各候选布局接好物流后的建材总件数，选择总件数最少的方案。`minMaterials IronPlate` 则优先比较铁板用量。用 `plan` 查看选中的材料清单，用 `build` 保存该布局。
-- `compact` 根据机器高度和物流走线比较不同排布和楼层分组，优先选用占地较小的布局。各候选布局按相同配方和目标产量计算。
-- `vertical` 测量多种楼层方案接好物流后的实际占地。可用 `maxHeight 1000` 将整张蓝图限高设为 1,000 米，默认上限为 120 米。`floorHeight` 仍用于控制最小层距。
-- `portSide left` 或 `portSide right` 将对外进料、出料和接电点集中到一侧，默认右侧。按台数指定机器时也可使用。
-- `maxFootprint 100x100` 将整张蓝图限制在 100 × 100 米内，传送带、管道、地基和接口平台都计入尺寸。按产量或按台数生成时，均可通过增加楼层满足尺寸限制，手动指定的楼层优先保留。加上尺寸限制后，`plan` 会测量接好物流的布局。
-- `noFoundations` 省略楼层地基、接口平台和屋顶。带地基时，接口平台与底层相连，屋顶覆盖顶层，平台和屋顶都计入建材。
-- `noSigns` 省略接口标牌和相应建材，保留物料接口、电线杆和各项连接。
-
-规划器默认使用已解锁配方，多个产物可以共用上游产线。机器按排并列布置，高于 12 米的设备集中在设备层。规划带地基的楼层时，模组会在下一层地基下预留 1.5 米净空，并将层距向上取整到整米。手动指定的 `floor` 优先。多余副产物会安排独立出口。如果循环产线缺少启动物料，规划器会指出缺什么，可以用 `import` 从外部供应。
-
-蓝图名称取自目标产物和产量，或指定的机器排，末尾附有用于区分配置的短后缀。`plan` 可以预览名称。按产量或按台数生成时，都可以加 `, name Rotor factory` 自定义名称。在同一存档生成同名蓝图会覆盖原蓝图。
-
-蓝图说明会记录输入、成品与副产物的速率，以及预计峰值用电或额定发电量和参考燃料。重新生成时会更新这些信息，并保留手写备注。放置蓝图后，按标牌接入原料，并连接标记为 `FACTORY POWER IN` 的对外电线杆。对外输入和输出集中在 `portSide` 选择的一侧，分别成组。液体供应需有足够的扬程，并保持成品和副产物出口畅通。
-
-### 自动分配供料
-
-同一排同速机器使用共同的固体进料口。有一台机器时直接接入，有多台时用二路或三路分流，较大的机组再分组供料。按产量生成时，不同产线共用一条固体来源会依据各组每分钟的总用量分流，再分配给组内各支路。例如每分钟需要 30、15、15 件时，先二分，再将其中一半二分。需要 40、10、10 件时，先按 2∶1 分给两组，再将小组二分。有高低流量支路共用一条来源时，如果低流量刚好等于较低等级的带速，可以用该级带限制这条支路，其余传送带和升降机使用指定等级。无法精确分流时，会尝试用少量分流器近似。例如 100 和约 62 件／分钟可用 5∶3。低流量不足总量八分之一时会多分几级，例如 125 和约 6.6 件／分钟可用 17∶1。近似分流的实际供料仍受支路库存和输入量影响。
-
-同排机器每台的耗料量恰好等于较低等级的带速时，生成器也会试排限流串联，将每台机器的短支路限制在其耗料量，并比较候选的占地、实测带长和建材。五台同速机器没有合适的限流带时，如果主干放得下六份流量，会将其中一份送回进料端，把其余五份均分给机器。开启 `minMaterials` 时优先按建材计数选择。
-
-同时使用再生塑料和再生橡胶时，精炼站的预填物料负责启动，后续成品先回供循环，余量再进其他产线。超市入口仍按产物分配原料，产线内部再按机器的需求分流。流体使用独立的管路、扬程和管径规划，可用 `noValves` 省略限流阀。
+~~~text
+/FactorySpawner plan IronPlate=60, IronRod=30, IronScrew=120, beltTier 1, noFoundations, minMaterials IronPlate
+/FactorySpawner build IronPlate=60, IronRod=30, IronScrew=120, beltTier 1, noFoundations, minMaterials IronPlate
+~~~
 
 ### 替代配方预设
-
-可在 `plan` 或 `build` 中添加一个或多个预设。普通产线和超市蓝图都支持预设，覆盖目标成品及其上游物料。
 
 | 参数 | 配方 |
 | --- | --- |
@@ -140,121 +193,158 @@ https://ficsit.app/mod/FactorySpawner
 | `pureAlts` | 高纯度铁锭、高纯度铜锭、热压铜板、塑性混凝土、纯石英晶体、高纯度钦金锭 |
 | `complexAlts` | 拼接铁板、铁制电线、熔合急速电线、镀层铁板、镀层电缆、电解制铝、复合铝外壳、铜制转子 |
 
-同一物品的配方按手动 `recipe`、`complexAlts`、`pureAlts`、`recommendedAlts`、默认配方的顺序选择。命令里各参数的书写顺序不影响优先级。手动指定原版配方可以覆盖预设。使用 `import` 的物品由外部供应。预设配方不可用时会按优先级尝试下一项。加上 `allowLockedRecipes` 后，手动指定和所选预设可使用尚未解锁的配方，存档里的解锁进度保持原样。
+第一条用原版混凝土覆盖高纯度组的塑性混凝土，铜板仍可用热压配方。第二条叠加三组预设。预览和保存后的蓝图说明会列出选中的替代配方。高纯度组增加的用水计入外部输入。
 
-产线同时使用再生塑料和再生橡胶并形成循环时，蓝图会给每台精炼站预填 10 批所需的橡胶或塑料。启动原料计入蓝图建造成本，建成后已放在对应精炼站里。接好燃料和电力后，循环即可启动。
-
-```text
+~~~text
 /FactorySpawner plan Cement=60, CopperSheet=30, pureAlts, recipe Cement=Concrete
 /FactorySpawner build IronScrew=60, IronPlateReinforced=10, recommendedAlts, pureAlts, complexAlts
-```
+~~~
 
-预览会显示规划选中的替代配方。生成后，蓝图说明会列出实际装进机器的替代配方，以及外部输入速率，例如 `pureAlts` 带来的用水量。
+将涡轮燃油精炼站和灌装机固定在一楼，可以缩短低流量燃油的充管时间。以下示例还导入重油残渣，并指定钢桶和钢锭配方。若压缩煤或桶装涡轮燃油的配方也尚未解锁，可追加 `recipe CompactedCoal=Alternate_EnrichedCoal` 或 `recipe TurboFuel=PackagedTurboFuel`。
 
-### 在厂内处理副产物
+~~~text
+/FactorySpawner build TurboFuel=9.375, import HeavyOilResidue, recipe LiquidTurboFuel=Alternate_TurboHeavyFuel, recipe FluidCanister=Alternate_SteelCanister, recipe SteelIngot=IngotSteel, allowLockedRecipes, floor Alternate_TurboHeavyFuel=1, floor PackagedTurboFuel=1, compact, beltTier 4, minMaterials
+~~~
 
-用 `sink 物品` 将多余的固体副产物接进蓝图内的 AWESOME 回收器。同一条命令可写多个 `sink`。模组先安排厂内用料和目标产量，再处理余量。同一物品不可同时指定 `sink` 和 `export`。所有待回收的固体可合流共用回收器，按总流量和传送带运力计算台数。回收器接入厂内电网，每台用电 30 MW。
+### 发电和副产物处理
 
-```text
+以下燃煤示例分别生成同层两排机组、两层各一排机组。每排 5 台在 100% 时钟下需要 75 煤/分钟和 225 m³ 水/分钟，额定发电 375 MW。原煤和水按标牌从外部接入。
+
+~~~text
+/FactorySpawner 5 CoalGenerator, 5 CoalGenerator
+/FactorySpawner 5 CoalGenerator floor=1, 5 CoalGenerator floor=2, floorHeight 64
+/FactorySpawner 5 CoalGenerator floor=1, 5 CoalGenerator floor=2, name 双层煤电厂
+/FactorySpawner 2 BiomassGenerator floor=1, 2 BiomassGenerator floor=2, 2 BiomassGenerator floor=3, 2 BiomassGenerator floor=4, 2 BiomassGenerator floor=5, floorHeight 16, beltTier 1, name Biomass Power Tower x10
+/FactorySpawner 4 FuelGenerator floor=1, 4 FuelGenerator floor=2, fuel RocketFuel, floorHeight 32, name Rocket Fuel Tower
+/FactorySpawner 1 NuclearReactor floor=1, 1 NuclearReactor floor=2, floorHeight 48, name Nuclear Tower
+~~~
+
+`fuel` 用来选择手动指定的燃油发电机的设计燃料，可填写 `Fuel`、`Turbofuel`、`LiquidBiofuel`、`RocketFuel` 或 `IonizedFuel`，默认 `Fuel`。选项决定管网规划和标称流量，玩家按标牌供应对应燃料。火箭燃料是气体，跨楼层仍可直接沿管路输送。核电按铀燃料棒估算燃料和废料，两条固体物流和供水管分别接出。
+
+用 `burnFuel` 或 `burnResidualFuel` 让炼油产线在厂内发电。先用外电启动精炼站和泵，等管道充液后再测产量和发电。下面的塑料和橡胶联产按每分钟 480 m³ 原油规划，副产重油残渣和燃料在厂内使用。`LiquidFuel=640` 示例按每分钟 960 m³ 原油、640 m³ 燃料、480 个聚合树脂规划，32 台发电机额定合计 8,000 MW。预留畅通的树脂出口。
+
+~~~text
+/FactorySpawner build Plastic=255, Rubber=65, recipe Plastic=Plastic, recipe Rubber=Rubber, burnResidualFuel, compact, beltTier 3, minMaterials
+/FactorySpawner build LiquidFuel=640, recipe LiquidFuel=LiquidFuel, burnFuel, compact, noFoundations, beltTier 3, minMaterials
+/FactorySpawner build LiquidFuel=640, recipe LiquidFuel=LiquidFuel, burnFuel, compact, beltTier 4, maxFootprint 100x100
+~~~
+
+下面的命令依次演示回收聚合树脂、每分钟将 20 m³ 重油残渣转为 60 个石油焦回收、用同一批残渣发电，以及同时回收聚合树脂和二氧化硅。
+
+~~~text
 /FactorySpawner build HeavyOilResidue=40, recipe HeavyOilResidue=Alternate_HeavyOilResidue, sink PolymerResin
 /FactorySpawner build PolymerResin=130, recipe PolymerResin=Alternate_PolymerResin, sink HeavyOilResidue as PetroleumCoke
 /FactorySpawner build PolymerResin=130, recipe PolymerResin=Alternate_PolymerResin, burnResidualFuel
 /FactorySpawner build HeavyOilResidue=40, AluminaSolution=120, recipe HeavyOilResidue=Alternate_HeavyOilResidue, recipe AluminaSolution=AluminaSolution, sink PolymerResin, sink Silica
-```
+~~~
 
-第一条把多余的聚合树脂直接回收。第二条把每分钟副产的 20 m³ 重油残渣制成 60 个石油焦，再用回收器处理。第三条把厂内剩余重油残渣制成燃料，接入燃油发电机，需要外部供电启动产线。供油低于发电机耗油速度时，发电机会随燃料积累间歇运行。第四条同时回收聚合树脂和二氧化硅。`plan` 和蓝图说明会列出内部处理量。
+### 超市蓝图
 
-回收固体需要解锁 AWESOME 回收器，转制石油焦还需要解锁石油焦配方。其他流体可在生产链内用掉，也可接外送管。固体回收和转石油焦回收均可用于超市蓝图。
+超市把成品送入底层集装箱，从上层的独立产线补货。可以用 `supply` 声明计划供料量，按较低的供料速度补满箱子。`supply` 要填实际外供的物品，外供半成品先用 `import` 声明。未在厂内用完的流体副产物需要用 `export` 指定出口。液体成品可先桶装再入库。
+
+~~~text
+/FactorySpawner plan IronPlate=120, IronRod=60, IronScrew=240, supermarket, supply OreIron=270, beltTier 4
+/FactorySpawner build IronPlate=120, IronRod=60, IronScrew=240, supermarket, supply OreIron=270, beltTier 4
+/FactorySpawner build Plastic=20, supermarket, storage standard, export HeavyOilResidue
+~~~
+
+### 蓝图命名和图标
+
+用 `name` 设置自定义名称，支持中文和空格，最长 80 个字符。在同一存档再次生成同名蓝图会覆盖原蓝图，名称比较忽略大小写。`icon` 接受物品 ID 或游戏图标名。`setIcon` 修改当前存档里已有蓝图的图标。`StorageIndustrial` 和 `StorageStandard` 分别是工业级和普通集装箱图标。
+
+~~~text
+/FactorySpawner build IronPlate=60, IronRod=30, IronScrew=120, name 基础铁件工厂
+/FactorySpawner build Rotor=4, icon IronPlate
+/FactorySpawner 2 CoalGenerator, icon Coal
+/FactorySpawner setIcon StorageIndustrial, name 我的超市
+~~~
 
 ### 文件命令与本机 HTTP
 
-在单人存档中，把包含一条完整命令的 UTF-8 文本文件放入游戏的 `Saved/FactorySpawner/Commands` 目录，然后执行 `/FactorySpawner run File.txt`。文件中的命令可换行，也可省略 `/FactorySpawner` 前缀。文件上限为 64 KiB。
+在单人存档中，把一条 UTF-8 命令保存在游戏 `Saved/FactorySpawner/Commands` 目录中。Windows 默认位置为 `%LOCALAPPDATA%\FactoryGame\Saved\FactorySpawner\Commands`，游戏使用自定义 `Saved` 目录时以该目录为准。文件可换行、可省略 `/FactorySpawner` 前缀，最大 64 KiB。用 `/FactorySpawner run File.txt` 执行。
 
-载入单人存档时会自动开启仅供本机访问的 HTTP 接口，默认端口为 8765。可用 `-FactorySpawnerHttpPort=8766` 更换端口。退出存档后会关闭蓝图接口。向 `POST /blueprints` 发送包含命令字符串的 JSON 对象，再轮询 `GET /blueprints/status?id=...` 获取蓝图名称、路径、摘要或错误信息。预览任务只返回结果。PowerShell 示例见[中文命令手册](COMMANDS.zh-CN.md#文件命令与本机-http)。
+本机 HTTP 随单人存档启动，默认端口 8765，可以用游戏启动参数 `-FactorySpawnerHttpPort=8766` 修改。提交命令后用返回的任务 ID 查询结果。
 
-## 超市蓝图
-
-超市蓝图把常用建材集中到一个取货区。玩家从底层集装箱取货，上层产线负责补货。哪种材料用掉了，就补哪种。箱子装满后，对应产线会随传送带回堵而逐步停产。
-
-### 底层取货，上层生产
-
-- 最底层专门放集装箱。默认使用工业级集装箱，也可以选择普通集装箱。箱子同向紧挨排列，取货侧留出通道。
-- 每个箱子只存一种成品，输入面和输出面各贴一块 2 × 2 米方形标牌，显示物品图标和名称。
-- 每个箱子由一条从上层下来的传送带升降机直接进料。生产机器、分流器、合流器和横向走带都放在上层。
-- 成品直接入箱。需要外送的剩余副产物可以单独配置出口，出口也设在上层。
-
-### 独立产线，共用原料入口
-
-每种成品都有从原料到成品的独立产线。即使两种成品都需要铁板，也各自生产所需的铁板。共享的外部原料通过二路、三路分流器尽量均分，避免供料不足时一条产线长期占走大部分原料。
-
-例如，三条产线共用每分钟 270 个铁矿，三条都在取料时，各自约分到每分钟 90 个。其中一条产线的箱子装满后，分流器会把可用原料继续送往仍有需求的支路。
-
-### 按实际供料补货
-
-机器按设定的成品产量配置，外部供料速度可以单独指定。即使工厂满载需要每分钟 1,000 个铁矿，也可以只接入每分钟 270 个，让有缺口的箱子慢慢补满。
-
-预览会列出满载原料需求、计划供料速度和各产线的预计补货速度。可用原版带速限制的入口会选用对应传送带，其余速率由外部供料控制。
-
-在 `plan` 或 `build` 命令中加 `supermarket`。下面的超市储备铁板、铁棒和螺丝，三条产线共享每分钟 270 个铁矿。
-
-~~~text
-/FactorySpawner build IronPlate=120, IronRod=60, IronScrew=240, supermarket, supply OreIron=270, beltTier 4
+~~~powershell
+$api = 'http://127.0.0.1:8765'
+$body = @{ command = 'build IronPlate=80, compact, beltTier 1, minMaterials' } | ConvertTo-Json
+$job = Invoke-RestMethod -Method Post -Uri "$api/blueprints" -ContentType 'application/json; charset=utf-8' -Body $body
+Invoke-RestMethod -Uri "$api/blueprints/status?id=$($job.id)"
 ~~~
 
-用 `storage standard` 改用普通集装箱。可搭配 `maxFootprint 100x100`、`portSide left` 和 `noFoundations`。更多选项见[中文命令手册](COMMANDS.zh-CN.md#超市蓝图)。
+如果结果为 `queued`，用同一个 ID 继续查询，直到 `completed` 或 `failed`。完成后可从响应读到名称、路径、摘要和材料清单。`plan` 返回 `preview: true`，蓝图路径为空。失败时查看 `error`。
 
-## 多层蓝图
+### 在线生成命令
 
-在一排机器的配方和可选降频参数之后加上 `floor=N`，楼层范围为 1–8。省略时放在第 1 层。
+在[《幸福工厂》在线规划器](https://uniquesimon.github.io/satisfactory-planner/)设计产线，复制生成的命令，再到游戏聊天框粘贴执行。
 
-```text
-/FactorySpawner 2 Smelter IngotIron floor=1, 3 Constructor IronPlate floor=2, beltTier 3
-```
+## 技术实现
 
-同一层的机器排共用 8 米地基网格。按台数生成时，默认层距为 32 米。可另加一组 `floorHeight 48` 来指定层距，取值范围为 16–64 米。需要让传送带向下输送时，可先填写高楼层的机器排。
+本节记录项目已经实现的规则。修改规则时，沿着对应命令入口核对默认值、单位、出错条件和生成结果，再更新本节。
 
-在多层蓝图中，每个识别出的固体物料入口会尝试连接前面最近一排中尚未占用的同种物料出口。每个出口服务一个入口。同层的机器排用水平传送带连接，跨层运输则经过平台外侧的升降机。未匹配或识别的接口保留给外部连接。
+### 命令入口和执行
 
-管道容量允许时，燃煤、燃油和核电机组会共用底层流体入口。每排燃煤发电机的进料口有标牌，注明满载煤耗。加 `noSigns` 可省略标牌并保留连接。用 `fuel RocketFuel` 指定燃油发电机的供料类型，也可选择 `Fuel`、`Turbofuel`、`LiquidBiofuel` 或 `IonizedFuel`。液体管道向上时，模组会按需加装并接好增压泵，这也适用于普通生产蓝图。气体可以直接沿管道输送。供料速率和启动要求见接口标牌与蓝图说明。
+- SML 在载入存档时从 `RootGameWorld_FactorySpawner.uasset` 注册 `/FactorySpawner`。聊天命令、`run` 读取的文本和 HTTP 任务共用游戏线程上的命令执行入口。入口清除前缀和首尾空白，将换行和制表符换成空格，再从命令中提取名称和图标。
+- `plan` 先求解并返回产量和用电。占地限制、省材料或超市预览还会临时试搭并返回测量结果。`build` 和按台数命令走保存流程，`setIcon` 走已有蓝图的外观更新流程。
+- 文件入口只接受 `Commands` 目录中的 `.txt` 文件名，文件正文必须非空。HTTP 在单人存档绑定 `127.0.0.1`，接受最多 64 KiB 的 JSON 请求体，必须包含非空字符串 `command`。提交成功返回 HTTP 202 和任务 ID。最多有 8 个排队任务，队列满时返回 HTTP 429。任务表保留最多 64 条记录，超过时优先移除最早的已完成记录。
+- HTTP 在游戏线程依次执行任务。关档时清理该存档的 API 路由和任务状态，任务只持有原存档命令对象的弱引用。查询未知或过期的 ID 返回 HTTP 404。执行失败通过 `status: failed` 和 `error` 返回。
 
-## 传送带和管道等级
+### 配方选择与产线计算
 
-模组会自动使用当前存档已解锁的最高传送带和管道等级。
+- 配方和设备数据来自当前存档的配方系统。根据配方耗时把每批数量换算成每分钟流量，游戏中的流体数量另除以 1,000，统一为 m³/分钟。物品和配方用内部 ID 做匹配，显示名用于输入和输出。显示名对上多个 ID 时要求调用方给出具体 ID。
+- 配方优先级为手动 `recipe` → `complexAlts` → `pureAlts` → `recommendedAlts` → 默认配方。参数顺序不改变优先级。默认优先使用可供该产物的普通配方。预设配方不可用时按优先级回退。`allowLockedRecipes` 只把手动指定和所选预设的候选配方加入本次计算。矿石等基础资源默认外供，确实要用矿物转化配方时显式指定。
+- 普通产线对所有目标统一平衡进出料，可共用上游机器。每轮计算所需生产量和可回用副产物，重复直到流量收敛。显式 `import` 的物料从外部供给，显式 `export` 的副产物留给外部。无法收敛或某条生产链无法启动时，返回缺料、循环无法启动或物料平衡未收敛的错误。
+- 求解得到每种配方需要的总运行倍率后，再按满载流量和单条带、管的容量向上取整机器台数，把总倍率均摊到每台。单台时钟低于游戏允许的最低值时返回错误。普通制造排最多放 6 台，输入或输出越接近带、管容量，每排放的机器越少。
+- 再生塑料和再生橡胶互相依赖时，每台相关精炼站会预填 10 批启动用的塑料或橡胶，并计入建造成本。管线和电力就绪后先回供循环，余量再去其他产线、出料口或回收器。
 
-- 传送带和升降机支持 Mk.1–Mk.6。
-- 解锁二级管道后，会自动使用二级管道。
+### 楼层、尺寸和候选方案
 
-可以手动指定传送带等级。
+- 通过临时建筑读取机器外形和接口位置。紧凑布局还使用建筑硬净空计算间距。高度超过 12 米且未指定楼层的设备会尝试集中在设备层。显式指定的楼层优先保留。
+- 带地基时按 8 米地基网格排布。普通产量布局按设备、物流的高度再预留 1.5 米顶部净空并向上取整到整米。紧凑布局根据一排是否使用管道，分别预留 0.75 米或 0.4 米顶部净空。紧凑且无地基时可以按 0.25 米调整层高。用户给出的 `floorHeight` 是最低要求，机器或走线更高时增加层距。
+- `maxFootprint` 会预留接口、外侧升降机和管井的空间。宽排可以拆成短排，进出料按各排台数分配。自动排布可以增加楼层。试搭完成后再用整张蓝图的外框校验占地，机器、传送带、管道、地基、接口平台和屋顶都计入。`vertical` 的总高度同样以接好物流后的实际尺寸校验。
+- 比较候选时先在游戏中临时搭建，再测占地、楼层、带长和建材。`minMaterials 物品` 先比较该物品数量，然后按建材总件数、带长和占地比较。只指定 `minMaterials` 时从建材总件数比较。保存时重建胜出的候选，省材料模式还会复核材料清单与试搭结果是否相同。试搭结束或中途失败时清理临时建筑。
 
-```bash
-/FactorySpawner 2 Smelter IngotIron, 3 Constructor IronPlate, beltTier 3
-```
+### 传送带、分流器和升降机
 
-这条命令会使用 **三级传送带**。
+- 默认使用当前存档已解锁的最高传送带等级。Mk.1–Mk.6 的标称运力依次为 60、120、270、480、780、1,200 件/分钟。`beltTier` 同时选择主带和升降机等级。只有支路耗料恰好等于某个可用的较低带速时，才用低等级短带限制该支路。
+- 手动机器排按命令顺序匹配固体物流。每个入口优先寻找前面最近一排中同种物料且尚未占用的出口，每个出口只接一个入口。没有匹配的接口留作外接。常规生产蓝图按照计划流量，给每种物料分配来源、消费者和外部接口，按运力拆带。
+- 同层在接口方向和净空允许时直接接带，空间不足就绕过机器走通道。跨层用升降机，按可用竖向空间选择内部或平台外侧的线路。已占用的升降机空间会参与后续线路选择。
+- 同一排的单台机器可直连，多台同速机器用二路或三路分流，机器较多时递归分组。不同耗料量的支路按需求分配，例如 30、15、15 件/分钟可以先二分，再把其中一半二分。先尝试用二分、三分精确配比，再考虑较短分流树近似。小比例支路可以多分几级，例如 125 和约 6.6 件/分钟可采用 17∶1。
+- 足够长且单台耗料可用较低带速精确限定的机器排，会尝试串联方案，从主干逐台取料。五台同速机没有合适的限流方案且主干容得下六份流量时，可以六等分，五份供机器、一份回流。实际分流还受输入量和支路库存影响。
 
----
+### 管道、阀门和扬程
 
-# 在线生成命令
+- 液体和气体走独立管路，按物料和每分钟流量规划。配方管路按当前解锁管道等级使用 Mk.1 的 300 m³/分钟或 Mk.2 的 600 m³/分钟。超出单管容量时拆成多条。发电机按建筑的满载耗量和管道的实际流量上限分组。
+- 同层连接按接口方向走管。跨层用管井和管接头接入、穿层、接出。限宽布局按竖向跨度和泵位余量预留空间，互不重叠的跨度可复用井位。长段按约 45 米间距加中间接头，给管道两端的转弯留空间。
+- 向上输送液体时检查扬程。普通连接的起始规划余量是 6.5 米，跨过该高度时按可用型号插入增压泵。泵后的规划余量分别为 Mk.1 的 17 米、Mk.2 的 45 米，已扣除留给转弯、接头的余量。带电的泵接入工厂内部电路。气体管道沿同样的线路规划，提升高度时无需安装泵。
+- 单个流体来源有多个流向时，普通产线在适用的分支按设计流量安装限流阀。厂内发电的燃料在限宽方案中参与该限流规则，不限宽方案的厂内燃料分支保持开放。`noValves` 关闭这项支路限流。阀门设定的是上限，现场供液仍取决于入口扬程、供量、管内存量和出口是否畅通。
 
-打开[《幸福工厂》在线规划器](https://uniquesimon.github.io/satisfactory-planner/)，设计产线并生成可粘贴到游戏里的命令。
+### 发电与回收
 
-1. 在规划器中布置你的产线。
-2. 将生成的命令复制到剪贴板。
-3. 在游戏内聊天框按 `Ctrl + V` 粘贴并执行。
+- 生物质发电机按固态生物燃料的满载消耗和传送带运力分组。每组从最低层外侧单独接入。使用 Mk.1 时每路最多供 15 台，Mk.2 时最多 30 台。煤和核燃料棒走固体入口，核废料走独立固体出口。燃煤、燃油和核电使用的流体按满载流量分配管路。同种流体可在容量允许时共用一路。限宽布局还按楼层拆分发电管路，厂内燃料优先接同层来源。
+- `burnFuel` 使用本厂生成的普通燃料，`burnResidualFuel` 用已解锁的残渣燃料油配方处理厂内的剩余重油残渣。发电机台数根据燃料热值、每分钟供应量和单台额定功率向上取整。蓝图说明同时显示机组额定功率和按供油量估算的可持续功率。燃料不足以让所有机组满载时，实际发电可能间歇波动。首次启动先给炼油设备和泵接外电。
+- `sink` 先保留目标产量和厂内用量，再收走指定物料的剩余部分。同一个物料选择回收或外送，回收需要游戏允许回收该固体。重油残渣可按指定规则转成石油焦再回收。多种固体余量按总流量和带速分配回收器，可合流到同一台。回收器接入内部电网，其耗电计入预计峰值。
 
-# 卸载模组
+### 超市蓝图
 
-已放置的建筑都使用原版建筑类，卸载模组后仍会保留。
+- 每种目标成品独立求解所需的上游机器。例如铁板和转子的产线各自产出内部所需的铁板。共享的是外部原料入口。仓库在最低层，其上设配送层和生产层。机器、分流器、合流器和横向物流放在仓库上方。
+- 每条产线的固体成品及未指定外送的固体副产物入库。一个箱子只存一种物品，同种物品超过一条带的运力时可分多个箱子。箱子同向摆放，前方留取货通道，进料口由上面的升降机接入。默认用工业级集装箱，`storage standard` 改用普通箱。每箱两侧各有一块 2 × 2 米标牌，显示物品名称和图标。
+- 每条外供线路按满载总需求或用户指定的 `supply` 规划，对各消费产线用二路、三路分流尽量均分。例如三条线共用 270 铁矿/分钟，三条都在取料时各约 90。固体入口可用所选 `beltTier` 或更低等级的带速精确匹配计划流量时采用该级带，其他速率由外部供应。箱子装满后，回堵让固体分流继续向有需求的支路送货。
+- 机器按满载目标配置。`supply` 较低时补货会更慢，预览按初始分流估算补货速度。成品要以固体形式入库，剩余流体副产物需要明确出口。超市的厂内固体回收沿用普通产线规则。厂内燃料发电用普通生产模式。
 
-# 已知问题
+### 对外接口、电网与蓝图保存
 
-- 模组可能生成含有尚未解锁机器的蓝图。
+- 普通蓝图在 `portSide` 指定的一侧集中放对外端口。进料和出料分别成组，中间留对外电线杆。标牌写出物料和设计速率。超市的外部物流和接电位在仓库上方。`noSigns` 省略标牌，保留物流和接电。带地基布局会建接口平台并封顶。
+- 机器排、电力设施、增压泵和回收器接入内部电网。长距离电线路径按约 75 米分段设置中继电杆，玩家到场后从外部电线杆接通。
+- 自动名称取自目标产物和每分钟产量，或手动机器排的描述，再拼接命令配置的短哈希。`icon` 不参与自动名称计算。生成同名蓝图时保留已有名称、图标和颜色，显式 `icon` 可覆盖外观。新蓝图默认优先用箱子、发电机或单一主产物的图标。选择集装箱图标会使用深绿色底色。
+- 蓝图通过游戏的蓝图子系统写入当前存档的蓝图库。生成说明记录实际选中的替代配方、外部输入、成品和副产物、预计峰值用电或发电。重建时刷新旧的自动说明，保留此前写在自动说明前的手写备注。`setIcon` 单独写入外观配置并刷新游戏里的显示。
+- 已经放下的机器、带和管道使用游戏原版建筑类，卸载 Mod 后仍会保留。生成蓝图时仍可能用到当前未解锁的机器或建筑，实际可建造条件以当前存档为准。
 
-# Discord 反馈
+## Discord 反馈
 
 <https://discord.gg/Yzgw9yQK>
 
-# 赞助
+## 赞助
 
 如果你喜欢这个模组，欢迎自愿支持原作者继续为《幸福工厂》开发工具。
 
