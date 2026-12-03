@@ -53,6 +53,7 @@ namespace
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_UraniumCell_1_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_ElectromagneticControlRod_1_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_NuclearFuelRod_1_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_FertileUranium_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_InstantPlutoniumCell_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_PlutoniumFuelUnit_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_Diamond_Turbo_C")},
