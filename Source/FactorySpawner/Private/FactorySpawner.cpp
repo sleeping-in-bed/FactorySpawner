@@ -1,5 +1,5 @@
 #include "FactorySpawner.h"
-#include "BlueprintHttpServer.h"
+#include "Commands/BlueprintHttpServer.h"
 #include "FGChatManager.h"
 #include "Engine/World.h"
 

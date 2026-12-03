@@ -6,7 +6,7 @@
 #include "UObject/SoftObjectPtr.h"
 #include "Buildables/FGBuildableManufacturer.h"
 #include "FactorySpawner.h"
-#include "FactorySpawnerChat.h"
+#include "Commands/FactorySpawnerChat.h"
 
 namespace
 {

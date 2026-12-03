@@ -1,6 +1,6 @@
 #include "BlueprintIcon.h"
 
-#include "BuildableCache.h"
+#include "Production/BuildableCache.h"
 #include "FGBlueprintSubsystem.h"
 #include "FGIconDatabaseSubsystem.h"
 #include "Resources/FGBuildingDescriptor.h"

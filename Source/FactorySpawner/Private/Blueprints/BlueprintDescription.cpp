@@ -1,5 +1,5 @@
 #include "BuildPlanGenerator.h"
-#include "BuildableCache.h"
+#include "Production/BuildableCache.h"
 
 #include "Buildables/FGBuildableGeneratorFuel.h"
 #include "Buildables/FGBuildableGeneratorNuclear.h"
@@ -10,7 +10,7 @@
 #include "FGRecipe.h"
 #include "Internationalization/Culture.h"
 #include "Internationalization/Internationalization.h"
-#include "ProductionPlan.h"
+#include "Production/ProductionPlan.h"
 #include "Resources/FGItemDescriptorNuclearFuel.h"
 
 namespace
@@ -75,7 +75,7 @@ namespace
     }
 }
 
-FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows,
+FString FBuildPlanGenerator::DescribeBlueprint(const TArray<FPreparedRow>& Rows,
                                                const FString& PreviousDescription,
                                                TSubclassOf<UFGItemDescriptor>& SingleProduct) const
 {
@@ -115,11 +115,11 @@ FString FBuildPlanGenerator::DescribeBlueprint(const FFactoryCommand& Command, c
     {
         for (int32 Index = 0; Index < Rows.Num(); ++Index)
         {
-            const auto* Recipe = Rows[Index].Recipe.GetDefaultObject();
+            const auto* Recipe = Rows[Index].Plan.Recipe.GetDefaultObject();
             if (!Recipe || Recipe->GetManufacturingDuration() <= 0)
                 continue;
 
-            const auto& Row = Command.Rows[Index];
+            const auto& Row = Rows[Index].Plan.Build;
             const double Cycles = 60.0 * Row.Count * Row.ClockPercent.Get(100.0f) / 100.0 /
                                   Recipe->GetManufacturingDuration();
             const auto& Ports = RowConveyors[Index];

@@ -1,19 +1,16 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "BuildPlanTypes.h"
+#include "Layout/ProductionLayout.h"
 
 class UBuildableCache;
 class AFGBuildable;
 class AFGBuildableConveyorLift;
 class UFGItemDescriptor;
 class UFGRecipe;
-struct FItemAmount;
 class AFGCharacterPlayer;
 class UFGManufacturerClipboardRCO;
-struct FProductionPlan;
 struct FBlueprintIcon;
-struct FProductionRow;
 class UFGPowerConnectionComponent;
 class UFGPipeConnectionComponent;
 class UFGFactoryConnectionComponent;
@@ -34,47 +31,6 @@ struct FConnectionQueue
     TQueue<UFGPipeConnectionComponent*> PipeOutput;
 };
 
-struct FConnector
-{
-    int32 Index;
-    int32 LocationX;
-    int32 LocationY;
-
-    FConnector(int32 InIndex, int32 InX, int32 InY = 0) : Index(InIndex), LocationX(InX), LocationY(InY)
-    {
-    }
-};
-
-struct FMachineConnections
-{
-    int32 Length = 0;
-    TArray<FConnector> Belt;
-    TArray<FConnector> Pipe;
-};
-
-struct FMachineConfig
-{
-    int32 Width = 0;
-    int32 Length = 0;
-    TArray<FMachineConnections> InputConnections;
-    TArray<FMachineConnections> OutputConnections;
-};
-
-#define MakeConnector FConnector
-
-inline FMachineConnections MakeMachineConnections(int32 Length, std::initializer_list<FConnector> Belt = {},
-                                                  std::initializer_list<FConnector> Pipe = {})
-{
-    return {Length, TArray<FConnector>(Belt), TArray<FConnector>(Pipe)};
-}
-
-inline FMachineConfig MakeMachineConfig(int32 Width, int32 Length,
-                                        std::initializer_list<FMachineConnections> Inputs = {},
-                                        std::initializer_list<FMachineConnections> Outputs = {})
-{
-    return {Width, Length, TArray<FMachineConnections>(Inputs), TArray<FMachineConnections>(Outputs)};
-}
-
 class FBuildPlanGenerator
 {
   public:
@@ -83,56 +39,46 @@ class FBuildPlanGenerator
     bool Generate(const FFactoryCommand& Command, FString& OutError, const FProductionPlan* Plan = nullptr,
                   bool bSave = true);
     const FString& GetMaterialSummary() const { return MaterialSummary; }
+    /// 返回实际搭建的机器排数，包含占地限制下拆出的短排。
+    int32 GetBuiltRowCount() const { return RowConveyors.Num(); }
 
   private:
     static constexpr int32 WarehouseFloor = -2;
     static constexpr int32 SupermarketServiceFloor = -1;
-    static constexpr double FoundationSize = 800.0;
-    static constexpr double FoundationThickness = 100.0;
     static constexpr double ProductionLiftStagger = 250.0;
 
-    struct FFloorLayout
-    {
-        double YCursor = 0;
-        FBox2D Footprint{ForceInit};
-        double DeckZ = 0;
-        double RequiredRise = 0;
-        double Top = 0;
-        bool bEquipment = false;
-    };
+    using FFloorLayout = FactorySpawner::Layout::FFloorLayout;
+    using FPreparedRow = FactorySpawner::Layout::FPreparedRow;
+    using FLayoutCandidate = FactorySpawner::Layout::FLayoutCandidate;
 
-    struct FPreparedRow
-    {
-        const FMachineConfig* Machine = nullptr;
-        const FMachineConnections* Input = nullptr;
-        const FMachineConnections* Output = nullptr;
-        TSubclassOf<UFGRecipe> Recipe;
-        FVector2D Position = FVector2D::ZeroVector;
-        int32 Floor = 1;
-        double InputAisleY = 0;
-        double OutputAisleY = 0;
-        double MachinePitch = 0;
-        bool bTurned = false;
-    };
-
-    struct FLayoutCandidate
-    {
-        TArray<FPreparedRow> Rows;
-        TMap<int32, FFloorLayout> Floors;
-        double EstimatedArea = 0;
-        bool bBaseline = false;
-        bool bLocalFuel = false;
-        bool bMeteredRowFeeds = false;
-    };
-
+    /// 试搭完成后的实际占地、建材及写入蓝图所需的尺寸。
     struct FBlueprintMeasurement
     {
+        /// 蓝图存档原点（厘米）。
+        FTransform Origin = FTransform::Identity;
+        /// 存档尺寸，各轴向上取整为 8 米格。
+        FIntVector Dimensions = FIntVector::ZeroValue;
+        /// 实际包围盒尺寸（厘米）。
         FVector Size = FVector::ZeroVector;
+        /// 传送带总长（厘米）。
         double BeltLength = 0;
+        /// 升降机数量。
         int32 Lifts = 0;
+        /// 规划的平台楼层数。
         int32 FloorCount = 0;
+        /// 按物品类记录的建材件数。
         TMap<TSubclassOf<UFGItemDescriptor>, int64> MaterialCosts;
+        /// 各类建材件数之和。
         int64 TotalMaterials = 0;
+    };
+
+    /// 一份候选排布试搭后的测量结果。
+    struct FMeasuredCandidate
+    {
+        /// 候选排布的索引。
+        int32 Index;
+        /// 实测的尺寸、建材和物流用量。
+        FBlueprintMeasurement Measurement;
     };
 
     struct FItemPort
@@ -195,25 +141,30 @@ class FBuildPlanGenerator
         int32 Floor = 1;
     };
 
-    bool PrepareRow(const FFactoryCommandToken& RowConfig, int32 RowIndex, FPreparedRow& Row, FString& OutError);
-    bool PlanLayout(FFactoryCommand& Command, FProductionPlan* Plan, TArray<FPreparedRow>& Rows,
-                    TArray<FLayoutCandidate>& Candidates, FString& OutError);
+    bool PrepareRow(int32 RowIndex, FPreparedRow& Row, FString& OutError);
+    bool MeasureMachines(TConstArrayView<FPreparedRow> Rows, TMap<EBuildable, FactorySpawner::Layout::FMachineGeometry>& Geometry,
+                         FString& OutError);
     bool GenerateMeasuredBlueprint(const FFactoryCommand& Command, TArray<FLayoutCandidate>& Candidates,
                                    bool bSave, FString& OutError);
     bool GenerateBlueprint(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, bool bSave,
                            FBlueprintMeasurement& Measurement, FString& OutError,
                            const FBlueprintMeasurement* Expected = nullptr);
+    const FMeasuredCandidate& SelectMeasuredCandidate(TConstArrayView<FLayoutCandidate> Candidates,
+                                                      TConstArrayView<FMeasuredCandidate> Valid);
+    bool MeasureBlueprint(bool bSave, FBlueprintMeasurement& Measurement, FString& OutError,
+                          const FBlueprintMeasurement* Expected);
+    bool SaveBlueprint(const FString& BlueprintName, const TArray<FPreparedRow>& Rows,
+                       const FBlueprintMeasurement& Measurement, FString& OutError);
     bool PlanBiomassSupply(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, FString& OutError);
     bool PlanGeneratorPipes(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, FString& OutError);
     bool BuildGeneratorPipes(FString& OutError);
     bool ConnectCoalInlet(UFGFactoryConnectionComponent* Input, int32 Floor, int32 GeneratorCount, FString& OutError);
-    bool ProcessRow(const FFactoryCommandToken& RowConfig, const FPreparedRow& Row, int64 BiomassOffset,
+    bool ProcessRow(const FPreparedRow& Row, int64 BiomassOffset,
                     FString& OutError);
-    void PlaceMachines(const FFactoryCommandToken& RowConfig, TSubclassOf<UFGRecipe> Recipe, double Width, int32 Length,
+    void PlaceMachines(const FProductionRow& Plan, double Width, int32 Length,
                        const FMachineConnections& InputConnections, const FMachineConnections& OutputConnections,
                        int64 BiomassOffset, const TArray<int32>* PipeLanes);
-    void CalculateMachineSetup(EBuildable MachineType, TSubclassOf<UFGRecipe> Recipe,
-                               const TOptional<float>& Underclock, double Width, int32 Length,
+    void CalculateMachineSetup(const FProductionRow& Plan, double Width, int32 Length,
                                const FMachineConnections& InputConnections,
                                const FMachineConnections& OutputConnections, bool bFirstUnitInRow, bool bEvenIndex,
                                bool bLastIndex, int32 BiomassLane, int32 GeneratorPipeLane, bool bNewPipeSection,
@@ -224,7 +175,8 @@ class FBuildPlanGenerator
     void SpawnWireAndConnect(UFGPowerConnectionComponent* A, UFGPowerConnectionComponent* B);
     UFGPowerConnectionComponent* SpawnPowerPole(const FVector& Location);
     AFGBuildable* SpawnMachine(const FVector& Location, EBuildable MachineType, TSubclassOf<UFGRecipe> Recipe,
-                      const TOptional<float>& Underclock, UFGPowerConnectionComponent*& outPowerConn,
+                      const TOptional<float>& Underclock, const FItemAmount& StartupStock,
+                      UFGPowerConnectionComponent*& outPowerConn,
                       TArray<UFGFactoryConnectionComponent*>& outBeltConn,
                       TArray<UFGPipeConnectionComponent*>& outPipeConn);
     TArray<UFGFactoryConnectionComponent*> SpawnSplitterOrMerger(const FVector& Location, EBuildable SplitterOrMerger,
@@ -238,14 +190,13 @@ class FBuildPlanGenerator
     TArray<UFGPipeConnectionComponent*> SpawnPipeCross(const FVector& Location, const FRotator& Rotation = FRotator::ZeroRotator);
     bool SpawnPipeAndConnect(UFGPipeConnectionComponent* From, UFGPipeConnectionComponent* To);
     static FIntRect FoundationTiles(const FBox2D& Footprint);
-    static double RoofSurfaceZ(double ObstructionZ);
     bool SpawnFoundationGrid(const FIntRect& Tiles, double SurfaceZ, FString& OutError);
     bool BuildFloorPlatforms(bool bSpawnFoundations, bool bReportFloors, FString& OutError);
     bool BuildPortPlatform(FString& OutError);
     bool BuildRoof(FString& OutError);
-    FString DescribeBlueprint(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows,
+    FString DescribeBlueprint(const TArray<FPreparedRow>& Rows,
                              const FString& PreviousDescription, TSubclassOf<UFGItemDescriptor>& SingleProduct) const;
-    bool BuildProductionLogistics(const FProductionPlan& Plan, FString& OutError);
+    bool BuildProductionLogistics(const FProductionPlan& Plan, TConstArrayView<FPreparedRow> Rows, FString& OutError);
     bool PrepareSupermarket(FString& OutError);
     bool BuildSupermarketStorage(FString& OutError);
     TArray<FFlowPort> SplitSupermarketInput(FFlowPort From, int32 Consumers, int32 InletTier,
@@ -270,7 +221,7 @@ class FBuildPlanGenerator
                         UFGPipeConnectionComponent* RowPort,
                         const TArray<FItemAmount>& RecipeItems, TMap<FString, UFGPipeConnectionComponent*>& Ports);
     void WirePowerRoute(UFGPowerConnectionComponent* From, UFGPowerConnectionComponent* To);
-    bool ConnectRows(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, FString& OutError);
+    bool ConnectRows(const TArray<FPreparedRow>& Rows, FString& OutError);
     bool BuildBiomassSupply(FString& OutError);
     bool ConnectRowConveyors(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To,
                              double ShaftX, bool bCrossFloor, TOptional<double> FromAisleY = {},

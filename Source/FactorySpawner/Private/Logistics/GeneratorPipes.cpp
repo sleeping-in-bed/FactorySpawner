@@ -1,5 +1,5 @@
-#include "BuildPlanGenerator.h"
-#include "BuildableCache.h"
+#include "Blueprints/BuildPlanGenerator.h"
+#include "Production/BuildableCache.h"
 #include "FactorySpawner.h"
 #include "Buildables/FGBuildableGeneratorFuel.h"
 #include "Buildables/FGBuildablePipeline.h"
@@ -53,9 +53,9 @@ bool FBuildPlanGenerator::PlanGeneratorPipes(const FFactoryCommand& Command, con
 {
     TArray<int32> Indices;
     bool bHasFuelGenerators = false;
-    for (int32 Index = 0; Index < Command.Rows.Num(); ++Index)
+    for (int32 Index = 0; Index < Rows.Num(); ++Index)
     {
-        const EBuildable Type = Command.Rows[Index].MachineType;
+        const EBuildable Type = Rows[Index].Plan.Build.MachineType;
         bHasFuelGenerators |= Type == EBuildable::FuelGenerator;
         if (Type == EBuildable::FuelGenerator || Type == EBuildable::CoalGenerator || Type == EBuildable::NuclearReactor)
             Indices.Add(Index);
@@ -97,11 +97,11 @@ bool FBuildPlanGenerator::PlanGeneratorPipes(const FFactoryCommand& Command, con
     }
     const double Capacity = 60.0 * Pipe.GetDefaultObject()->GetFlowLimit();
     Indices.StableSort([&](int32 A, int32 B) { return Rows[A].Floor < Rows[B].Floor; });
-    GeneratorRowLanes.SetNum(Command.Rows.Num());
+    GeneratorRowLanes.SetNum(Rows.Num());
     TMap<UClass*, int32> LastLaneByFluid;
     for (const int32 Index : Indices)
     {
-        const auto& Row = Command.Rows[Index];
+        const auto& Row = Rows[Index].Plan.Build;
         const int32 Floor = Rows[Index].Floor;
         const auto Class = Cache->GetBuildableClass<AFGBuildableGeneratorFuel>(Row.MachineType);
         if (!Class)

@@ -1,4 +1,5 @@
 #include "ProductionPlan.h"
+#include "ProductionSolver.h"
 #include "BuildableCache.h"
 #include "Buildables/FGBuildableGeneratorFuel.h"
 #include "Buildables/FGBuildableManufacturer.h"
@@ -10,9 +11,11 @@
 #include "Internationalization/Internationalization.h"
 #include "Resources/FGResourceDescriptor.h"
 
+namespace Solver = FactorySpawner::Production;
+
 namespace
 {
-    constexpr double Epsilon = 0.00001;
+    constexpr double Epsilon = Solver::RateTolerance;
     constexpr auto RecycledPlastic = TEXT("Recipe_Alternate_Plastic_1_C");
     constexpr auto RecycledRubber = TEXT("Recipe_Alternate_RecycledRubber_C");
     constexpr int32 RecyclingStartupBatches = 10;
@@ -125,17 +128,6 @@ namespace
             if (Rate.Item == Item)
                 Value += Rate.PerMinute;
         return Value;
-    }
-
-    bool Reusable(const FProductionRecipe& Recipe, const FString& Item, const FProductionRequest& Request)
-    {
-        return !Request.ExportByproducts.Contains(Item) || Recipe.Outputs[0].Item == Item;
-    }
-
-    void ApplyRates(TMap<FString, double>& Map, const TArray<FProductionAmount>& Rates, double Factor)
-    {
-        for (const FProductionAmount& Rate : Rates)
-            Map.FindOrAdd(Rate.Item) += Rate.PerMinute * Factor;
     }
 }
 
@@ -369,6 +361,7 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
     return false;
 }
 
+/// 将已解析的游戏 ID 和流量交给标准 C++ 求解器，再转回 Unreal 数据。
 bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FString>& RawResources,
                      const FProductionRequest& Request, TArray<FProductionOrder>& Orders,
                      TMap<FString, double>& Imports, TMap<FString, double>& Exports, FString& Error)
@@ -376,220 +369,50 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
     Orders.Reset();
     Imports.Reset();
     Exports.Reset();
-    TMap<FString, int32> Defaults;
-    TMap<FString, int32> RecipeIds;
-    for (int32 Index = 0; Index < Recipes.Num(); ++Index)
+
+    std::vector<Solver::Recipe> RecipeData;
+    RecipeData.reserve(Recipes.Num());
+    for (const auto& Recipe : Recipes)
     {
-        const FProductionRecipe& Recipe = Recipes[Index];
-        if (Recipe.Outputs.IsEmpty())
-            continue;
-        RecipeIds.Add(Recipe.Id, Index);
-        if (Recipe.bExplicitOnly)
-            continue;
-        const FString& Product = Recipe.Outputs[0].Item;
-        const int32* Prior = Defaults.Find(Product);
-        if (!Prior || (Recipes[*Prior].bAlternate && !Recipe.bAlternate))
-            Defaults.Add(Product, Index);
-    }
-    auto Choices = Request.PresetRecipeChoices;
-    Choices.Append(Request.RecipeChoices);
-    for (const auto& Choice : Choices)
-    {
-        const int32* Index = RecipeIds.Find(Choice.Value);
-        if (!Index || RateOf(Recipes[*Index].Outputs, Choice.Key) <= Epsilon || Request.Imports.Contains(Choice.Key) ||
-            !Reusable(Recipes[*Index], Choice.Key, Request))
-        {
-            Error = FString::Printf(TEXT("Recipe %s cannot supply %s"), *Choice.Value, *Choice.Key);
-            return false;
-        }
-        Defaults.Add(Choice.Key, *Index);
+        auto& Entry = RecipeData.emplace_back(Solver::Recipe{TCHAR_TO_UTF8(*Recipe.Id), {}, {},
+                                                             Recipe.bAlternate, Recipe.bExplicitOnly});
+        for (const auto& Input : Recipe.Inputs)
+            Entry.Inputs.push_back({TCHAR_TO_UTF8(*Input.Item), Input.PerMinute});
+        for (const auto& Output : Recipe.Outputs)
+            Entry.Outputs.push_back({TCHAR_TO_UTF8(*Output.Item), Output.PerMinute});
     }
 
-    TSet<FString> Visited;
-    TSet<FString> Unresolved;
-    TArray<int32> OrderedRecipes;
-    TMap<int32, TArray<FString>> AssignedProducts;
-    TFunction<void(const FString&)> AddProduct = [&](const FString& Item)
-    {
-        if (Visited.Contains(Item))
-            return;
-        Visited.Add(Item);
-        if (Request.Imports.Contains(Item) || (RawResources.Contains(Item) && !Choices.Contains(Item)))
-            return;
-        const int32* RecipeIndex = Defaults.Find(Item);
-        if (!RecipeIndex)
-        {
-            Unresolved.Add(Item);
-            return;
-        }
-        const int32 Index = *RecipeIndex;
-        const bool bFirst = !AssignedProducts.Contains(Index);
-        AssignedProducts.FindOrAdd(Index).Add(Item);
-        if (!bFirst)
-            return;
-        for (const FProductionAmount& Input : Recipes[Index].Inputs)
-            AddProduct(Input.Item);
-        OrderedRecipes.Add(Index);
-    };
-    TArray<FString> TargetNames;
-    Request.Targets.GetKeys(TargetNames);
-    TargetNames.Sort();
-    for (const FString& Item : TargetNames)
-        AddProduct(Item);
+    std::set<std::string> RawItems;
+    for (const auto& Item : RawResources)
+        RawItems.emplace(TCHAR_TO_UTF8(*Item));
 
-    // Update net demand in place. A byproduct can reduce the rate of a recipe already visited,
-    // so iterate until all rate changes are below the rounding threshold.
-    TArray<double> Potentials;
-    Potentials.SetNumZeroed(Recipes.Num());
-    TMap<FString, double> Balance = Request.Targets;
-    TMap<int32, double> RateScale;
-    for (const int32 Index : OrderedRecipes)
+    Solver::Request Input;
+    for (const auto& Target : Request.Targets)
+        Input.Targets.emplace(TCHAR_TO_UTF8(*Target.Key), Target.Value);
+    for (const auto& Item : Request.Imports)
+        Input.Imports.emplace(TCHAR_TO_UTF8(*Item));
+    for (const auto& Item : Request.ExportByproducts)
+        Input.ExportByproducts.emplace(TCHAR_TO_UTF8(*Item));
+    for (const auto& Choice : Request.RecipeChoices)
+        Input.RecipeChoices.emplace(TCHAR_TO_UTF8(*Choice.Key), TCHAR_TO_UTF8(*Choice.Value));
+    for (const auto& Choice : Request.PresetRecipeChoices)
+        Input.PresetRecipeChoices.emplace(TCHAR_TO_UTF8(*Choice.Key), TCHAR_TO_UTF8(*Choice.Value));
+    for (const auto& Floor : Request.Floors)
+        Input.Floors.emplace(TCHAR_TO_UTF8(*Floor.Key), Floor.Value);
+
+    Solver::Solution Result;
+    std::string SolveError;
+    if (!Solver::Solve(RecipeData, RawItems, Input, Result, SolveError))
     {
-        double Scale = 1.0;
-        for (const auto* Amounts : {&Recipes[Index].Inputs, &Recipes[Index].Outputs})
-            for (const auto& Amount : *Amounts)
-                Scale = FMath::Max(Scale, Amount.PerMinute);
-        RateScale.Add(Index, Scale);
-    }
-    bool bConverged = false;
-    for (int32 Iteration = 0; Iteration < 512; ++Iteration)
-    {
-        double Change = 0;
-        for (const int32 Index : OrderedRecipes)
-        {
-            const FProductionRecipe& Recipe = Recipes[Index];
-            const double Previous = Potentials[Index];
-            double Desired = 0;
-            for (const FString& Item : AssignedProducts.FindChecked(Index))
-            {
-                const double Output = RateOf(Recipe.Outputs, Item);
-                Desired = FMath::Max(Desired, (Balance.FindRef(Item) +
-                    (Reusable(Recipe, Item, Request) ? Output * Previous : 0.0)) / Output);
-            }
-            const double Delta = Desired - Previous;
-            if (!FMath::IsFinite(Desired) || Desired > 1000000.0)
-            {
-                Error = FString::Printf(TEXT("Required rate diverges for %s"), *Recipe.Id);
-                return false;
-            }
-            Potentials[Index] = Desired;
-            Change = FMath::Max(Change, FMath::Abs(Delta) * RateScale.FindChecked(Index));
-            ApplyRates(Balance, Recipe.Inputs, Delta);
-            for (const FProductionAmount& Product : Recipe.Outputs)
-                if (Reusable(Recipe, Product.Item, Request))
-                    Balance.FindOrAdd(Product.Item) -= Product.PerMinute * Delta;
-        }
-        if (Change < Epsilon)
-        {
-            bConverged = true;
-            break;
-        }
-    }
-    if (!bConverged)
-    {
-        Error = TEXT("Material balance did not converge. Supply an intermediate or select a different recipe.");
+        Error = UTF8_TO_TCHAR(SolveError.c_str());
         return false;
     }
-    for (const FString& Item : Unresolved)
-    {
-        if (Balance.FindRef(Item) > Epsilon)
-        {
-            Error = FString::Printf(TEXT("No unlocked recipe for %s. Unlock it or specify import %s."), *Item, *Item);
-            return false;
-        }
-    }
-    for (const auto& Entry : Balance)
-    {
-        if (Entry.Value > Epsilon)
-        {
-            if (!RawResources.Contains(Entry.Key) && !Request.Imports.Contains(Entry.Key))
-            {
-                Error = FString::Printf(TEXT("Unmet demand for %s"), *Entry.Key);
-                return false;
-            }
-            Imports.Add(Entry.Key, Entry.Value);
-        }
-        const double Export = Request.Targets.FindRef(Entry.Key) - FMath::Min(0.0, Entry.Value);
-        if (Export > Epsilon)
-            Exports.Add(Entry.Key, Export);
-    }
-
-    // A steady-state solution can still require a material that none of its machines can produce first.
-    TMap<int32, FString> StartupItems;
-    const int32* PlasticRecipe = RecipeIds.Find(RecycledPlastic);
-    const int32* RubberRecipe = RecipeIds.Find(RecycledRubber);
-    if (PlasticRecipe && RubberRecipe && Potentials[*PlasticRecipe] > Epsilon && Potentials[*RubberRecipe] > Epsilon)
-    {
-        const FString& Plastic = Recipes[*PlasticRecipe].Outputs[0].Item;
-        const FString& Rubber = Recipes[*RubberRecipe].Outputs[0].Item;
-        if (RateOf(Recipes[*PlasticRecipe].Inputs, Rubber) > Epsilon &&
-            RateOf(Recipes[*RubberRecipe].Inputs, Plastic) > Epsilon &&
-            Reusable(Recipes[*PlasticRecipe], Plastic, Request) && Reusable(Recipes[*RubberRecipe], Rubber, Request))
-        {
-            StartupItems.Add(*PlasticRecipe, Rubber);
-            StartupItems.Add(*RubberRecipe, Plastic);
-        }
-    }
-    TSet<FString> StartedItems;
-    for (const auto& Import : Imports)
-        StartedItems.Add(Import.Key);
-    TSet<int32> StartedRecipes;
-    bool bStartedAnother;
-    do
-    {
-        bStartedAnother = false;
-        for (const int32 Index : OrderedRecipes)
-        {
-            const FProductionRecipe& Recipe = Recipes[Index];
-            const FString* StartupItem = StartupItems.Find(Index);
-            if (Potentials[Index] <= Epsilon || StartedRecipes.Contains(Index) ||
-                Recipe.Inputs.ContainsByPredicate([&](const auto& Input)
-                {
-                    return !StartedItems.Contains(Input.Item) && (!StartupItem || Input.Item != *StartupItem);
-                }))
-                continue;
-            StartedRecipes.Add(Index);
-            for (const auto& Output : Recipe.Outputs)
-                if (Reusable(Recipe, Output.Item, Request))
-                    StartedItems.Add(Output.Item);
-            bStartedAnother = true;
-        }
-    } while (bStartedAnother);
-    for (const int32 Index : OrderedRecipes)
-    {
-        if (Potentials[Index] > Epsilon && !StartedRecipes.Contains(Index))
-        {
-            Error = FString::Printf(TEXT("No cold-start supply for %s. Add an external input or choose another recipe."),
-                                    *Recipes[Index].Id);
-            return false;
-        }
-    }
-
-    TMap<FString, int32> Stages;
-    for (const int32 Index : OrderedRecipes)
-    {
-        if (Potentials[Index] <= Epsilon)
-            continue;
-        const FProductionRecipe& Recipe = Recipes[Index];
-        int32 Stage = 0;
-        for (const FProductionAmount& Input : Recipe.Inputs)
-            if (const int32* Prior = Stages.Find(Input.Item))
-                Stage = FMath::Max(Stage, *Prior + 1);
-        for (const FProductionAmount& Output : Recipe.Outputs)
-        {
-            Stages.FindOrAdd(Output.Item) = Stage;
-            if (!Reusable(Recipe, Output.Item, Request))
-                Exports.FindOrAdd(Output.Item) += Output.PerMinute * Potentials[Index];
-        }
-        const int32* FixedFloor = Request.Floors.Find(Recipe.Id);
-        Orders.Add({Index, Potentials[Index], FixedFloor ? *FixedFloor : FMath::Min(8, 1 + Stage / 2),
-                    INDEX_NONE, StartupItems.FindRef(Index)});
-    }
-    if (Orders.IsEmpty())
-    {
-        Error = TEXT("This plan contains no production machines");
-        return false;
-    }
+    for (const auto& Order : Result.Orders)
+        Orders.Add({Order.RecipeIndex, Order.Potential, Order.Floor, INDEX_NONE, UTF8_TO_TCHAR(Order.StartupItem.c_str())});
+    for (const auto& [Item, Rate] : Result.Imports)
+        Imports.Add(UTF8_TO_TCHAR(Item.c_str()), Rate);
+    for (const auto& [Item, Rate] : Result.Exports)
+        Exports.Add(UTF8_TO_TCHAR(Item.c_str()), Rate);
     return true;
 }
 
@@ -1024,16 +847,14 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             return Ratio;
         };
         const double LanesAtFullClock = FMath::Max(FullLanes(Recipe.Inputs), FullLanes(Recipe.Outputs));
-        const int32 Count = FMath::CeilToInt(Order.Potential * FMath::Max(1.0, LanesAtFullClock) - Epsilon);
-        const double Clock = Order.Potential / FMath::Max(Count, 1);
-        if (Count < 1 || Clock + Epsilon < Defaults->GetCurrentMinPotential())
+        Solver::MachineAllocation Allocation;
+        if (!Solver::AllocateMachines(Order.Potential, LanesAtFullClock, Defaults->GetCurrentMinPotential(), Allocation))
         {
             Error = FString::Printf(TEXT("%s cannot run that slowly with the available belt/pipe tier. Increase the target rate or tier."),
                                     *Recipe.Id);
             return false;
         }
-        const int32 PerRow = LanesAtFullClock > Epsilon
-            ? FMath::Clamp(FMath::FloorToInt(1.0 / (LanesAtFullClock * Clock) + Epsilon), 1, 6) : 6;
+        const auto [Count, Clock, PerRow] = Allocation;
         const auto* Variable = Cast<AFGBuildableManufacturerVariablePower>(Defaults);
         const UFGRecipe* RecipeData = Classes[Order.RecipeIndex].GetDefaultObject();
         const double BasePeak = Variable
@@ -1044,12 +865,12 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         for (int32 Remaining = Count; Remaining > 0; Remaining -= PerRow)
         {
             const int32 RowCount = FMath::Min(PerRow, Remaining);
-            FFactoryCommandToken& Row = Command.Rows.AddDefaulted_GetRef();
+            FProductionRow& Flow = Plan.Rows.AddDefaulted_GetRef();
+            auto& Row = Flow.Build;
             Row.Count = RowCount;
             Row.MachineType = Recipe.Machine;
             Row.Floor = Order.Floor;
             Row.ClockPercent = Clock * 100;
-            FProductionRow& Flow = Plan.Rows.AddDefaulted_GetRef();
             Flow.Recipe = Classes[Order.RecipeIndex];
             Flow.Line = Order.Line;
             if (!Order.StartupItem.IsEmpty())
@@ -1069,13 +890,12 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     }
     for (int32 Remaining = FuelGeneratorCount; Remaining > 0;)
     {
-        auto& Row = Command.Rows.AddDefaulted_GetRef();
+        auto& Row = Plan.Rows.AddDefaulted_GetRef().Build;
         Row.Count = FMath::Min(Remaining, 6);
         Row.MachineType = EBuildable::FuelGenerator;
         Row.Floor = 1;
         // A shared trunk is safe at the same height. Bounded layouts can allocate separate feeds to each floor.
         Row.bFixedFloor = !Command.MaxFootprintMeters.IsSet();
-        Plan.Rows.AddDefaulted();
         Remaining -= Row.Count;
     }
     if (!Plan.SunkByproducts.IsEmpty())
@@ -1098,10 +918,11 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             {
                 if (Space <= Epsilon)
                 {
-                    auto& Row = Command.Rows.AddDefaulted_GetRef();
+                    auto& Flow = Plan.Rows.AddDefaulted_GetRef();
+                    auto& Row = Flow.Build;
                     Row.Count = 1;
                     Row.MachineType = EBuildable::ResourceSink;
-                    Plan.Rows.AddDefaulted_GetRef().bResourceSink = true;
+                    Flow.bResourceSink = true;
                     Plan.PeakPowerMW += Power;
                     Space = Plan.BeltCapacity;
                 }
@@ -1141,15 +962,16 @@ FString DescribeAlternateRecipes(const TSet<TSubclassOf<UFGRecipe>>& Recipes, bo
         FString::Join(Names, bChinese ? TEXT("、") : TEXT(", "));
 }
 
-FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan& Plan)
+FString DescribeProduction(const FProductionPlan& Plan)
 {
     int32 Machines = 0;
-    for (const FFactoryCommandToken& Row : Command.Rows)
-        Machines += Row.Count;
     TSet<TSubclassOf<UFGRecipe>> Recipes;
     for (const FProductionRow& Row : Plan.Rows)
+    {
+        Machines += Row.Build.Count;
         if (Row.Recipe)
             Recipes.Add(Row.Recipe);
+    }
     const bool bChinese = FInternationalization::Get().GetCurrentLanguage()->GetName().StartsWith(TEXT("zh"));
     const FString AlternateSummary = DescribeAlternateRecipes(Recipes, bChinese);
     const auto DescribeRates = [&](const TMap<FString, double>& Rates)

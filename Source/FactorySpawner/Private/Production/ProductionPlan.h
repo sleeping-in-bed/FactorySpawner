@@ -64,13 +64,22 @@ struct FProductionOrder
     FString StartupItem;
 };
 
+/// 一排机器的搭建参数、配方和物流数据。
 struct FProductionRow
 {
+    /// 机器数量、运行速度和请求的楼层。
+    FFactoryCommandToken Build{};
+    /// 游戏里要装入机器的配方。
     TSubclassOf<UFGRecipe> Recipe;
+    /// 超市内的独立产线索引，普通产线使用 INDEX_NONE。
     int32 Line = INDEX_NONE;
+    /// 整排机器的每分钟用量，固体用件，流体用立方米。
     TArray<FProductionAmount> Inputs;
+    /// 整排机器的每分钟产量，单位与进料一致。
     TArray<FProductionAmount> Outputs;
+    /// 本排是否用于消纳其余机器排产生的剩余固体。
     bool bResourceSink = false;
+    /// 单台机器开机时预填的物品和数量。
     FItemAmount StartupStock;
 };
 
@@ -119,5 +128,5 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
                      TMap<FString, double>& Imports, TMap<FString, double>& Exports, FString& Error);
 bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionRequest Request,
                          int32 BeltTier, int32 PipeTier, FFactoryCommand& Command, FProductionPlan& Plan, FString& Error);
-FString DescribeProduction(const FFactoryCommand& Command, const FProductionPlan& Plan);
+FString DescribeProduction(const FProductionPlan& Plan);
 FString DescribeAlternateRecipes(const TSet<TSubclassOf<UFGRecipe>>& Recipes, bool bChinese);

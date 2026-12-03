@@ -1,9 +1,10 @@
-#include "BuildPlanGenerator.h"
+#include "Blueprints/BuildPlanGenerator.h"
+#include "LogisticsPlan.h"
 #include "FactorySpawner.h"
 #include "Algo/Accumulate.h"
 #include "Algo/Count.h"
-#include "BuildableCache.h"
-#include "ProductionPlan.h"
+#include "Production/BuildableCache.h"
+#include "Production/ProductionPlan.h"
 #include "Buildables/FGBuildablePipelinePump.h"
 #include "Buildables/FGBuildableSplitterSmart.h"
 #include "Buildables/FGBuildableWidgetSign.h"
@@ -16,7 +17,7 @@
 
 namespace
 {
-    constexpr double MinRate = 0.0001;
+    using FactorySpawner::Logistics::MinRate;
 
     bool IsPipeItem(TSubclassOf<UFGItemDescriptor> Item)
     {
@@ -918,7 +919,9 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
     return Ports;
 }
 
-bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, FString& OutError)
+/// 读取实际接口，按规划的流量搭建支路和回收线路。
+bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, TConstArrayView<FPreparedRow> Rows,
+                                                   FString& OutError)
 {
     if (!BuildGeneratorPipes(OutError))
         return false;
@@ -944,8 +947,9 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
 
     TMap<int32, TArray<FFlowPort>> ResourceSinkFeeds;
     TSet<FString> MaterialSet;
-    for (const auto& Row : Plan.Rows)
+    for (const auto& Prepared : Rows)
     {
+        const auto& Row = Prepared.Plan;
         for (const auto& Input : Row.Inputs)
             MaterialSet.Add(Input.Item);
         for (const auto& Output : Row.Outputs)
@@ -983,9 +987,9 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 return false;
             }
         }
-        for (int32 RowIndex = 0; RowIndex < Plan.Rows.Num(); ++RowIndex)
+        for (int32 RowIndex = 0; RowIndex < Rows.Num(); ++RowIndex)
         {
-            const auto& Row = Plan.Rows[RowIndex];
+            const auto& Row = Rows[RowIndex].Plan;
             const auto& RowPorts = RowConveyors[RowIndex];
             const auto Append = [&](const TArray<FProductionAmount>& Amounts, bool bInput)
             {
@@ -1107,82 +1111,41 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         // Reserve production, storage and export rates before routing unwanted items to the resource sinks.
         const auto NeedsRecyclingFeed = [&](const FEndpoint& Sink)
         {
-            return Sink.Row != INDEX_NONE && Plan.Rows[Sink.Row].StartupStock.ItemClass == Item;
+            return Sink.Row != INDEX_NONE && Rows[Sink.Row].Plan.StartupStock.ItemClass == Item;
         };
         const auto SinkPriority = [&](const FEndpoint& Sink)
         {
             return NeedsRecyclingFeed(Sink) ? 0 : Sink.bResourceSink ? 2 : 1;
         };
         Sinks.StableSort([&](const FEndpoint& A, const FEndpoint& B) { return SinkPriority(A) < SinkPriority(B); });
-        TArray<int32> SourceOrder;
-        TSet<int32> ProducerRows;
-        for (int32 Index = 0; Index < Sources.Num(); ++Index)
+        const auto GatherEndpoints = [](const TArray<FEndpoint>& Ports)
         {
-            SourceOrder.Add(Index);
-            if (!Sources[Index].bExternal)
-                ProducerRows.Add(Sources[Index].Row);
-        }
+            TArray<FactorySpawner::Logistics::FEndpoint> Endpoints;
+            Endpoints.Reserve(Ports.Num());
+            for (const auto& Endpoint : Ports)
+                Endpoints.Add({Endpoint.Port.Location(), Endpoint.Port.Floor, Endpoint.Row, Endpoint.Remaining,
+                               Endpoint.bExportOnly, Endpoint.bExternal, Endpoint.Line, Endpoint.bResourceSink});
+            return Endpoints;
+        };
+        auto FlowSources = GatherEndpoints(Sources);
+        auto FlowSinks = GatherEndpoints(Sinks);
+        TArray<FactorySpawner::Logistics::FLink> Links;
         const bool bLocalFuel = bInternalFuel && FootprintLimit.IsSet();
-        const bool bLocalRouting = bLocalFuel || (!bPipe && !Sinks.ContainsByPredicate([&](const FEndpoint& Sink)
-        {
-            return !Sink.bExternal && ProducerRows.Contains(Sink.Row);
-        }));
+        if (!FactorySpawner::Logistics::PlanMaterialFlow(FlowSources, FlowSinks, bPipe, bLocalFuel, ItemName,
+                                                        Links, OutError))
+            return false;
+
         TArray<FEdge> Edges;
-        for (int32 SinkIndex = 0; SinkIndex < Sinks.Num(); ++SinkIndex)
-        {
-            auto& Sink = Sinks[SinkIndex];
-            if (bLocalRouting)
-            {
-                const FVector Destination = Sink.Port.Location();
-                const auto Distance = [&](const FEndpoint& Source)
-                {
-                    const FVector Delta = (Source.Port.Location() - Destination).GetAbs();
-                    return Delta.X + Delta.Y + Delta.Z * 2.0;
-                };
-                SourceOrder.StableSort([&](int32 A, int32 B)
-                {
-                    if (Sources[A].bExternal != Sources[B].bExternal)
-                        return !Sources[A].bExternal;
-                    if (bLocalFuel)
-                    {
-                        const bool AOnFloor = Sources[A].Port.Floor == Sink.Port.Floor;
-                        const bool BOnFloor = Sources[B].Port.Floor == Sink.Port.Floor;
-                        if (AOnFloor != BOnFloor)
-                            return AOnFloor;
-                    }
-                    return Distance(Sources[A]) < Distance(Sources[B]);
-                });
-            }
-            for (const int32 SourceIndex : SourceOrder)
-            {
-                if (Sink.Remaining <= MinRate)
-                    break;
-                auto& Source = Sources[SourceIndex];
-                // Shared resource sinks take only leftover factory output, after all line-specific consumers.
-                const bool bEligibleSource = Sink.bResourceSink ? !Source.bExternal : Source.Line == Sink.Line;
-                if (!bEligibleSource || Source.Remaining <= MinRate || (!Sink.bExternal &&
-                    (Source.bExportOnly || Source.Row == Sink.Row)))
-                    continue;
-                const double Rate = FMath::Min(Sink.Remaining, Source.Remaining);
-                const int32 Edge = Edges.Add({SourceIndex, SinkIndex, Rate});
-                Source.Edges.Add(Edge);
-                Sink.Edges.Add(Edge);
-                Source.Remaining -= Rate;
-                Sink.Remaining -= Rate;
-            }
-            if (Sink.Remaining > MinRate)
-            {
-                OutError = FString::Printf(TEXT("Cannot route %.3f/min of %s to row %d"), Sink.Remaining, *ItemName, Sink.Row + 1);
-                return false;
-            }
-        }
+        Edges.Reserve(Links.Num());
+        for (const auto& Link : Links)
+            Edges.Add({Link.Source, Link.Sink, Link.Rate});
+        for (int32 Index = 0; Index < Sinks.Num(); ++Index)
+            Sinks[Index].Edges = MoveTemp(FlowSinks[Index].Edges);
+        for (int32 Index = 0; Index < Sources.Num(); ++Index)
+            Sources[Index].Edges = MoveTemp(FlowSources[Index].Edges);
+
         for (auto& Source : Sources)
         {
-            if (Source.Remaining > MinRate)
-            {
-                OutError = FString::Printf(TEXT("No outlet for %.3f/min of %s"), Source.Remaining, *ItemName);
-                return false;
-            }
             const auto IsResourceSink = [&](int32 Edge) { return Sinks[Edges[Edge].Sink].bResourceSink; };
             const bool bHasResourceSink = Source.Edges.ContainsByPredicate(IsResourceSink);
             const bool bHasRecyclingFeed = Source.Edges.ContainsByPredicate([&](int32 Edge)

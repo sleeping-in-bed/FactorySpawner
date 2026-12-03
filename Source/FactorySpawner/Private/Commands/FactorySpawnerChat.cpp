@@ -1,7 +1,7 @@
 #include "FactorySpawnerChat.h"
 #include "BlueprintCommandFile.h"
 #include "BlueprintHttpServer.h"
-#include "BlueprintIcon.h"
+#include "Blueprints/BlueprintIcon.h"
 #include "FGBlueprintSubsystem.h"
 #include "FGIconDatabaseSubsystem.h"
 #include "Misc/Paths.h"
@@ -9,12 +9,12 @@
 #include "Equipment/FGBuildGun.h"
 #include "FGCharacterPlayer.h"
 #include "Command/CommandSender.h"
-#include "BlueprintNaming.h"
-#include "BuildableCache.h"
+#include "Blueprints/BlueprintNaming.h"
+#include "Production/BuildableCache.h"
 #include "FactoryCommandParser.h"
 #include "FactorySpawner.h"
-#include "BuildPlanGenerator.h"
-#include "ProductionPlan.h"
+#include "Blueprints/BuildPlanGenerator.h"
+#include "Production/ProductionPlan.h"
 #include "EngineUtils.h"
 
 AFactorySpawnerChat* AFactorySpawnerChat::Get(UWorld* World)
@@ -247,7 +247,7 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
             Reply(Error, FLinearColor::Red);
             return EExecutionStatus::UNCOMPLETED;
         }
-        Result.Summary = DescribeProduction(Command, Plan);
+        Result.Summary = DescribeProduction(Plan);
         UE_LOG(LogFactorySpawner, Display, TEXT("%s"), *Result.Summary);
         Reply(Result.Summary, FLinearColor::Gray);
     }
@@ -304,7 +304,7 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
         FPaths::Combine(Blueprints->GetSessionBlueprintPath(), Result.Name + TEXT(".sbp")));
 
     UE_LOG(LogFactorySpawner, Display, TEXT("Blueprint generated: %s (%d rows)"),
-           *Command.BlueprintName, Command.Rows.Num());
+           *Command.BlueprintName, Generator.GetBuiltRowCount());
     Reply(FString::Printf(TEXT("Blueprint generated: %s"), *Command.BlueprintName), FLinearColor::Green);
     return EExecutionStatus::COMPLETED;
 }

@@ -1,6 +1,6 @@
-#include "BuildPlanGenerator.h"
-#include "BuildableCache.h"
-#include "ProductionPlan.h"
+#include "Blueprints/BuildPlanGenerator.h"
+#include "Production/BuildableCache.h"
+#include "Production/ProductionPlan.h"
 #include "Buildables/FGBuildableConveyorLift.h"
 #include "Buildables/FGBuildableStorage.h"
 #include "Buildables/FGBuildableWidgetSign.h"
@@ -31,6 +31,8 @@ namespace
 
 bool FBuildPlanGenerator::PrepareSupermarket(FString& OutError)
 {
+    using FactorySpawner::Layout::FoundationSize;
+    using FactorySpawner::Layout::FoundationThickness;
     const auto StorageClass = Cache->GetBuildableClass<AFGBuildableStorage>(Production->Storage.GetValue());
     auto* Probe = StorageClass ? World->SpawnActor<AFGBuildableStorage>(StorageClass, FTransform::Identity) : nullptr;
     if (!Probe)

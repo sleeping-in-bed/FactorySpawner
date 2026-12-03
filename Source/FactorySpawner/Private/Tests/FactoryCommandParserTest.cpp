@@ -1,9 +1,9 @@
-#include "FactoryCommandParser.h"
+#include "Commands/FactoryCommandParser.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "BlueprintNaming.h"
-#include "BlueprintIcon.h"
+#include "Blueprints/BlueprintNaming.h"
+#include "Blueprints/BlueprintIcon.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFactorySpawnerFloorsTest, "FactorySpawner.Command.Floors",

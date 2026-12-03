@@ -6,7 +6,7 @@ FactorySpawner 是《幸福工厂》的自动工厂蓝图 Mod。输入目标产�
 
 ### 目录和重要文件
 
-下面是重构完成后的目标目录。当前代码还沿用原有目录，`ProductionSolver`、`LogisticsPlan` 和仓库根目录的独立测试等会随重构落地。
+下面列出仓库中的主要目录和关键入口。
 
 维护这棵树时，只列目录和能说明职责、调用入口或构建方式的代表文件。新增普通实现文件、头文件或测试时，用所属目录的说明表达它的归属。只有目录边界、关键入口或构建方式变化时才更新文件树。
 
@@ -66,7 +66,7 @@ FactorySpawner/
 | `Layout` | `ProductionLayout.cpp` 读取机器尺寸、接口和净空，拆分机器排、分配楼层、计算位置并给出候选布局。 |
 | `Logistics` | `LogisticsPlan.cpp` 分配各出口和入口之间的流量。`ProductionLogistics.cpp` 实际搭建带、管和电路。`GeneratorPipes.cpp` 处理发电机流体管网，`Supermarket.cpp` 处理仓储和补货线路。 |
 | `Blueprints` | `BuildPlanGenerator.cpp` 串起试搭、选方案和生成。`BlueprintMeasurement.cpp` 测量完工布局和材料，`BlueprintSave.cpp` 通过游戏接口保存。名称、图标和蓝图说明也归在这里。 |
-| `Private/Tests`、`Tests/ProductionSolver` | 前者使用 Unreal 自动化测试覆盖命令和游戏侧逻辑。后者是规划中的独立测试，`CMakeLists.txt` 用 CMake 编译 Mod 使用的同一份求解器，`ProductionSolverTest.cpp` 验证纯计算结果。 |
+| `Private/Tests`、`Tests/ProductionSolver` | 前者使用 Unreal 自动化测试覆盖命令和游戏侧逻辑。后者是标准 C++ 的独立测试，`CMakeLists.txt` 用 CMake 编译 Mod 使用的同一份求解器，`ProductionSolverTest.cpp` 验证纯计算结果。 |
 | `README.md`、`COMMANDS.zh-CN.md`、`LICENSE` | 分别维护使用说明和开发规格、物品及配方 ID 对照、许可条款。 |
 
 ### 编码与注释规范
@@ -80,8 +80,16 @@ FactorySpawner/
 
 ### 构建和测试
 
-- 将 Mod 放在 SML 工程的 `Mods/FactorySpawner`，在该工程中编译并用 Alpakit 打包。现有 Unreal 自动化测试覆盖命令解析、配方求解、循环启动库存和布局成本。
-- 求解器拆出后，用标准 C++ 和根目录的 CMake 测试对比配方选择、台数、时钟、进出料和启动库存。改布局或物流时，用同样的命令在测试存档生成蓝图，核对占地、材料和连接。管网供液和断开启动电后的稳定性在实际游戏里验收。
+- 将 Mod 放在 SML 工程的 `Mods/FactorySpawner`，在该工程中编译并用 Alpakit 打包。Unreal 自动化测试覆盖命令解析、配方求解、限宽拆排、布局成本和超市流量分配。
+- 在仓库根目录运行以下命令，验证配方选择、台数、时钟、进出料和启动库存。需要 CMake 和支持 C++20 的编译器。
+
+```sh
+cmake -S Tests/ProductionSolver -B /tmp/factoryspawner-production-tests
+cmake --build /tmp/factoryspawner-production-tests
+ctest --test-dir /tmp/factoryspawner-production-tests --output-on-failure
+```
+
+- 改布局或物流时，用同样的命令在测试存档生成蓝图，核对占地、材料和连接。管网供液和断开启动电后的稳定性在实际游戏里验收。
 
 ## 使用方法
 
@@ -299,6 +307,7 @@ Invoke-RestMethod -Uri "$api/blueprints/status?id=$($job.id)"
 
 ### 楼层、尺寸和候选方案
 
+- 机器排记录包含机器类型、配方、台数、进出流量和位置。布局用游戏里测得的机器尺寸和净空排布楼层。拆排时保留配方和单机时钟，按各段台数分摊进出流量。物流直接使用排布后的记录。
 - 通过临时建筑读取机器外形和接口位置。紧凑布局还使用建筑硬净空计算间距。高度超过 12 米且未指定楼层的设备会尝试集中在设备层。显式指定的楼层优先保留。
 - 带地基时按 8 米地基网格排布。普通产量布局按设备、物流的高度再预留 1.5 米顶部净空并向上取整到整米。紧凑布局根据一排是否使用管道，分别预留 0.75 米或 0.4 米顶部净空。紧凑且无地基时可以按 0.25 米调整层高。用户给出的 `floorHeight` 是最低要求，机器或走线更高时增加层距。
 - `maxFootprint` 会预留接口、外侧升降机和管井的空间。宽排可以拆成短排，进出料按各排台数分配。自动排布可以增加楼层。试搭完成后再用整张蓝图的外框校验占地，机器、传送带、管道、地基、接口平台和屋顶都计入。`vertical` 的总高度同样以接好物流后的实际尺寸校验。
@@ -306,6 +315,7 @@ Invoke-RestMethod -Uri "$api/blueprints/status?id=$($job.id)"
 
 ### 传送带、分流器和升降机
 
+- 物流对每种物料分别分配出口和入口的流量，再据此搭建传送带或管道。优先预留循环启动所需的内部进料，最后把剩余产出送到回收器。超市的产线各自分配进出料，共用回收器可以接收各条产线的余量。
 - 默认使用当前存档已解锁的最高传送带等级。Mk.1–Mk.6 的标称运力依次为 60、120、270、480、780、1,200 件/分钟。`beltTier` 同时选择主带和升降机等级。只有支路耗料恰好等于某个可用的较低带速时，才用低等级短带限制该支路。
 - 手动机器排按命令顺序匹配固体物流。每个入口优先寻找前面最近一排中同种物料且尚未占用的出口，每个出口只接一个入口。没有匹配的接口留作外接。常规生产蓝图按照计划流量，给每种物料分配来源、消费者和外部接口，按运力拆带。
 - 同层在接口方向和净空允许时直接接带，空间不足就绕过机器走通道。跨层用升降机，按可用竖向空间选择内部或平台外侧的线路。已占用的升降机空间会参与后续线路选择。

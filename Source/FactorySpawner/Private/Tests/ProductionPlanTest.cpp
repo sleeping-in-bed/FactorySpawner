@@ -1,4 +1,4 @@
-#include "ProductionPlan.h"
+#include "Production/ProductionPlan.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -201,16 +201,16 @@ bool FFactorySpawnerProductionRecycle::RunTest(const FString&)
 
     const FString Plastic = TEXT("Desc_Plastic_C");
     const FString Rubber = TEXT("Desc_Rubber_C");
-    const TCHAR* RecycledPlastic = TEXT("Recipe_Alternate_Plastic_1_C");
-    const TCHAR* RecycledRubber = TEXT("Recipe_Alternate_RecycledRubber_C");
+    const TCHAR* PlasticRecipeId = TEXT("Recipe_Alternate_Plastic_1_C");
+    const TCHAR* RubberRecipeId = TEXT("Recipe_Alternate_RecycledRubber_C");
     const TArray<FProductionRecipe> OilRecipes = {
         Recipe(TEXT("Plastic"), {{TEXT("Oil"), 30}}, {{Plastic, 20}}),
         Recipe(TEXT("Rubber"), {{TEXT("Oil"), 30}}, {{Rubber, 20}}),
-        Recipe(RecycledPlastic, {{Rubber, 30}, {TEXT("Fuel"), 30}}, {{Plastic, 60}}),
-        Recipe(RecycledRubber, {{Plastic, 30}, {TEXT("Fuel"), 30}}, {{Rubber, 60}})
+        Recipe(PlasticRecipeId, {{Rubber, 30}, {TEXT("Fuel"), 30}}, {{Plastic, 60}}),
+        Recipe(RubberRecipeId, {{Plastic, 30}, {TEXT("Fuel"), 30}}, {{Rubber, 60}})
     };
     Request.Targets = {{Rubber, 60}};
-    Request.PresetRecipeChoices = {{Plastic, RecycledPlastic}, {Rubber, RecycledRubber}};
+    Request.PresetRecipeChoices = {{Plastic, PlasticRecipeId}, {Rubber, RubberRecipeId}};
     if (!TestTrue(TEXT("Keep both recycling recipes and seed the closed loop"),
                   SolveProduction(OilRecipes, {TEXT("Oil"), TEXT("Fuel")}, Request, Orders, Inputs, Outputs, Error)))
         return false;
@@ -220,11 +220,11 @@ bool FFactorySpawnerProductionRecycle::RunTest(const FString&)
     TestTrue(TEXT("Both refineries consume fuel"), FMath::IsNearlyEqual(Inputs.FindRef(TEXT("Fuel")), 60.0, 0.0001));
     TestTrue(TEXT("Recycled plastic refinery starts with rubber"), Orders.ContainsByPredicate([&](const auto& Order)
     {
-        return OilRecipes[Order.RecipeIndex].Id == RecycledPlastic && Order.StartupItem == Rubber;
+        return OilRecipes[Order.RecipeIndex].Id == PlasticRecipeId && Order.StartupItem == Rubber;
     }));
     TestTrue(TEXT("Recycled rubber refinery starts with plastic"), Orders.ContainsByPredicate([&](const auto& Order)
     {
-        return OilRecipes[Order.RecipeIndex].Id == RecycledRubber && Order.StartupItem == Plastic;
+        return OilRecipes[Order.RecipeIndex].Id == RubberRecipeId && Order.StartupItem == Plastic;
     }));
     TestFalse(TEXT("Startup stock cannot substitute for fuel"),
               SolveProduction(OilRecipes, {TEXT("Oil")}, Request, Orders, Inputs, Outputs, Error));
