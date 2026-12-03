@@ -278,7 +278,8 @@ bool FBuildPlanGenerator::AddPortLabel(const FVector& Location, const FString& T
 FVector FBuildPlanGenerator::ReservePortPosition(int32 Slot, double Height)
 {
     constexpr double PortClearance = 600.0;
-    constexpr double PortSpacing = 500.0;
+    const bool bSharedFuel = Production && Production->InternalFuelGeneratorsPerGroup > 0;
+    const double PortSpacing = FootprintLimit && bCompact && bSharedFuel ? 375.0 : 500.0;
     constexpr double FootprintPadding = 180.0;
     const double X = PortSide == EPortSide::Left ? PlatformBounds.Min.X - PortClearance
                                                   : PlatformBounds.Max.X + PortClearance;
@@ -512,10 +513,11 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
         TOptional<FBox> Slot;
         const double MinY = PlatformBounds.Min.Y;
         // Reuse shaft positions for disjoint vertical spans. Reserve enough space for pumps and their power poles.
-        for (const double Offset : {1400.0, 1850.0, 2300.0})
+        const double MaxY = MinY + FMath::Max(0.0, FootprintLimit->Y - 2000.0);
+        for (int32 Lane = 0; !Slot; ++Lane)
         {
-            const double X = PlatformBounds.Min.X - Offset;
-            for (double Y = MinY; Y <= MinY + FootprintLimit->Y - 2000.0; Y += 650.0)
+            const double X = PlatformBounds.Min.X - 1400.0 - 450.0 * Lane;
+            for (double Y = MinY; Y <= MaxY; Y += 650.0)
             {
                 const FBox Space(FVector(X - 160.0, Y - 140.0, FMath::Min(Start.Z, End.Z) - 150.0),
                                  FVector(X + 160.0, Y + 450.0, FMath::Max(Start.Z, End.Z) + 150.0));
@@ -526,11 +528,7 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
                 Slot = Space;
                 break;
             }
-            if (Slot)
-                break;
         }
-        if (!Slot)
-            return false;
         PipeShaftClearances.Add(Slot.GetValue());
     }
     else
@@ -544,6 +542,7 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
         });
         return Ports.Pop();
     };
+    const int32 FirstRouteBuildable = BuildablesForBlueprint.Num();
     auto Entry = SpawnPipeCross(FVector(ShaftX, ShaftY, Start.Z), CrossRotation);
     auto Exit = SpawnPipeCross(FVector(ShaftX, ShaftY, End.Z), CrossRotation);
     if (Entry.Num() != 4 || Exit.Num() != 4)
@@ -551,9 +550,16 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
     const FVector AlongShaft = End.Z > Start.Z ? FVector::UpVector : FVector::DownVector;
     auto* RiseIn = TakePort(Entry, AlongShaft);
     auto* RiseOut = TakePort(Exit, -AlongShaft);
-    return ConnectPipeRoute(From.Pipe, TakePort(Entry, FVector::ForwardVector), Item, 0.0, HeadCeiling) &&
-        ConnectPipeRoute(RiseIn, RiseOut, Item, 0.0, HeadCeiling) &&
-        ConnectPipeRoute(TakePort(Exit, FVector::ForwardVector), To.Pipe, Item, Rate, HeadCeiling);
+    if (!ConnectPipeRoute(From.Pipe, TakePort(Entry, FVector::ForwardVector), Item, 0.0, HeadCeiling) ||
+        !ConnectPipeRoute(RiseIn, RiseOut, Item, 0.0, HeadCeiling) ||
+        !ConnectPipeRoute(TakePort(Exit, FVector::ForwardVector), To.Pipe, Item, Rate, HeadCeiling))
+        return false;
+
+    // The route owns the pipes, junctions, and pump power hardware built by these calls.
+    if (FootprintLimit)
+        for (int32 Index = FirstRouteBuildable; Index < BuildablesForBlueprint.Num(); ++Index)
+            CrossFloorPipeBuildables.Add(BuildablesForBlueprint[Index]);
+    return true;
 }
 
 bool FBuildPlanGenerator::ConnectPipeRoute(UFGPipeConnectionComponent* From, UFGPipeConnectionComponent* To,
@@ -1045,6 +1051,88 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
             }
             return true;
         };
+        const bool bSharedFuel = Plan.InternalFuelGeneratorsPerGroup > 0;
+        const auto ImportOrdinaryMaterial = [&]()
+        {
+            const double Demand = Plan.Imports.FindRef(Material);
+            const bool bWater = Material == TEXT("Desc_Water_C");
+            const bool bCrude = Material == TEXT("Desc_LiquidOil_C");
+            const bool bSeparateWaterByDeck = FootprintLimit.IsSet() && bWater;
+            const double LiquidLaneCapacity = (bCrude ? 0.50 : (bSeparateWaterByDeck ? 0.80 : 0.87)) * Plan.PipeCapacity;
+            if (!bSharedFuel || !bPipe || (!bWater && !bCrude) ||
+                Demand <= Plan.PipeCapacity || !Sources.IsEmpty() || Sinks.IsEmpty() ||
+                Plan.Exports.FindRef(Material) > MinRate ||
+                Sinks.ContainsByPredicate([&](const auto& Sink)
+                {
+                    return Sink.bExternal || Sink.Line != INDEX_NONE || Sink.Remaining > LiquidLaneCapacity;
+                }))
+                return Terminals(Demand, true);
+
+            double AssignedDemand = 0.0;
+            for (const auto& Sink : Sinks)
+                AssignedDemand += Sink.Remaining;
+            if (!FMath::IsNearlyEqual(AssignedDemand, Demand, MinRate))
+                return Terminals(Demand, true);
+
+            // A consumer row belongs to only one inlet. Keep flow available under the
+            // nominal pipe limit without reconnecting separate inlets through split rows.
+            Sinks.StableSort([](const FEndpoint& A, const FEndpoint& B)
+            {
+                if (A.Port.Floor != B.Port.Floor)
+                    return A.Port.Floor < B.Port.Floor;
+                return A.Remaining > B.Remaining;
+            });
+            // Reduce loading on the highest water risers while keeping the total requested inlet flow.
+            const int32 UpperWaterFloor = Sinks[0].Port.Floor + FMath::DivideAndRoundUp(
+                3 * (Sinks.Last().Port.Floor - Sinks[0].Port.Floor), 4);
+            bool bStartedUpperWaterBand = false;
+            TArray<double> Rates;
+            for (auto& Sink : Sinks)
+            {
+                const bool bUpperWater = bSeparateWaterByDeck && Sink.Port.Floor >= UpperWaterFloor;
+                const bool bFirstUpperRow = bUpperWater && !bStartedUpperWaterBand;
+                bStartedUpperWaterBand |= bUpperWater;
+                const double ReducedCapacity = FMath::Max(Sink.Remaining, Plan.PipeCapacity * 0.54);
+                const double LaneCapacity = bUpperWater ? FMath::Min(LiquidLaneCapacity, ReducedCapacity) : LiquidLaneCapacity;
+                int32 Selected = INDEX_NONE;
+                double Remaining = LaneCapacity;
+                // A bounded water inlet feeds a continuous range of decks. Keep lower completed
+                // lanes closed so a distant row cannot share a pipe with the lower consumers.
+                const int32 FirstEligibleLane = bSeparateWaterByDeck ? FMath::Max(0, Rates.Num() - 1) : 0;
+                for (int32 Index = Rates.Num() - 1; !bFirstUpperRow && Index >= FirstEligibleLane; --Index)
+                {
+                    const double Space = LaneCapacity - Rates[Index] - Sink.Remaining;
+                    if (Space >= -MinRate && Space < Remaining)
+                    {
+                        Selected = Index;
+                        Remaining = Space;
+                    }
+                }
+                if (Selected == INDEX_NONE)
+                    Selected = Rates.Add(0.0);
+                Rates[Selected] += Sink.Remaining;
+                Sink.Line = Selected;
+            }
+            for (int32 Index = 0; Index < Rates.Num(); ++Index)
+            {
+                const auto Inlet = SpawnFlowTerminal(true, Item, Rates[Index], Index + 1);
+                if (!Inlet)
+                    return false;
+                auto& Source = Sources.Add_GetRef({Inlet, INDEX_NONE, Rates[Index], false, true});
+                Source.Line = Index;
+                int32 FirstDeck = MAX_int32, LastDeck = INDEX_NONE, Consumers = 0;
+                for (const auto& Sink : Sinks)
+                    if (Sink.Line == Index)
+                    {
+                        FirstDeck = FMath::Min(FirstDeck, Sink.Port.Floor);
+                        LastDeck = FMath::Max(LastDeck, Sink.Port.Floor);
+                        ++Consumers;
+                    }
+                UE_LOG(LogFactorySpawner, Display, TEXT("Independent %s inlet %d planned %.2f m3/min, capacity %.2f, decks %d–%d, rows %d."),
+                    *ItemName, Index + 1, Rates[Index], Plan.PipeCapacity, FirstDeck, LastDeck, Consumers);
+            }
+            return true;
+        };
         if (Plan.Storage)
         {
             TArray<int32> Consumers;
@@ -1102,10 +1190,87 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 }
             }
         }
-        else if (!Terminals(Plan.Imports.FindRef(Material), true) || !Terminals(Plan.Exports.FindRef(Material), false))
+        else if (!ImportOrdinaryMaterial() || !Terminals(Plan.Exports.FindRef(Material), false))
         {
             OutError = FString::Printf(TEXT("Cannot create an external port for %s"), *ItemName);
             return false;
+        }
+
+
+        // Feed rows from a shared belt when the intermediate product has several producers and consumers.
+        const bool bSharedSolidManifold = bSharedFuel && !bPipe && Sources.Num() > 1 && Sinks.Num() > 1 &&
+            !Sources.ContainsByPredicate([](const FEndpoint& Source)
+                { return Source.bExternal || Source.bExportOnly || Source.Line != INDEX_NONE; }) &&
+            !Sinks.ContainsByPredicate([&](const FEndpoint& Sink)
+                { return Sink.bExternal || Sink.bResourceSink || Sink.Line != INDEX_NONE ||
+                    Sources.ContainsByPredicate([&](const FEndpoint& Source) { return Source.Row == Sink.Row; }); });
+        const bool bOneToOneSolidRows = bSharedSolidManifold && Plan.InternalFuelRate > 0.0 &&
+            Sources.Num() == Sinks.Num() &&
+            !Sources.ContainsByPredicate([&](const FEndpoint& Source)
+                { return !FMath::IsNearlyEqual(Source.Remaining, Sources[0].Remaining, MinRate); }) &&
+            !Sinks.ContainsByPredicate([&](const FEndpoint& Sink)
+                { return !FMath::IsNearlyEqual(Sink.Remaining, Sources[0].Remaining, MinRate); });
+        if (bOneToOneSolidRows)
+            UE_LOG(LogFactorySpawner, Display, TEXT("Dedicated %s belts: %d matched rows at %.2f/min."),
+                *ItemName, Sources.Num(), Sources[0].Remaining);
+        if (bSharedSolidManifold && !bOneToOneSolidRows)
+        {
+            const TArray<FEndpoint> ConsumerRows = MoveTemp(Sinks);
+            double Remaining = 0.0;
+            for (const auto& Sink : ConsumerRows)
+                Remaining += Sink.Remaining;
+
+            for (int32 First = 0; First < ConsumerRows.Num();)
+            {
+                const int32 Lanes = FMath::Max(1, FMath::CeilToInt((Remaining - MinRate) / Plan.BeltCapacity));
+                const double Target = Remaining / Lanes;
+                int32 End = First + 1;
+                double LaneRate = ConsumerRows[First].Remaining;
+                while (End < ConsumerRows.Num())
+                {
+                    const double Next = LaneRate + ConsumerRows[End].Remaining;
+                    if (Next > Plan.BeltCapacity + MinRate ||
+                        FMath::Abs(Next - Target) > FMath::Abs(LaneRate - Target))
+                        break;
+                    LaneRate = Next;
+                    ++End;
+                }
+                if (End - First == 1)
+                    Sinks.Add(ConsumerRows[First]);
+                else
+                {
+                    const auto& Anchor = ConsumerRows[First].Port;
+                    FVector Position = Anchor.Location() - FVector(625.0, 0.0, 0.0);
+                    Position.Y = Anchor.AisleY.Get(Position.Y);
+                    const auto Ports = SpawnSplitterOrMerger(Position, EBuildable::Splitter);
+                    auto* Input = FindBeltPort(Ports, EFactoryConnectionDirection::FCD_INPUT);
+                    auto* Output = FindBeltPort(Ports, EFactoryConnectionDirection::FCD_OUTPUT);
+                    if (!Input || !Output)
+                    {
+                        OutError = TEXT("Cannot create an internal conveyor manifold.");
+                        return false;
+                    }
+                    TArray<double, TInlineAllocator<8>> Rates;
+                    for (int32 Index = First; Index < End; ++Index)
+                        Rates.Add(ConsumerRows[Index].Remaining);
+                    const auto Branches = ExpandFlow({Output, nullptr, Anchor.Floor, Anchor.AisleY},
+                        true, End - First, 0, Item, Rates);
+                    if (Branches.Num() != End - First)
+                    {
+                        OutError = TEXT("Cannot branch an internal conveyor manifold.");
+                        return false;
+                    }
+                    for (int32 Index = First; Index < End; ++Index)
+                        if (!ConnectFlow(Branches[Index - First], ConsumerRows[Index].Port, Item, 0.0))
+                        {
+                            OutError = TEXT("Cannot connect a conveyor manifold to its consumer.");
+                            return false;
+                        }
+                    Sinks.Add({{Input, nullptr, Anchor.Floor, Anchor.AisleY}, INDEX_NONE, LaneRate});
+                }
+                Remaining -= LaneRate;
+                First = End;
+            }
         }
 
         // Reserve production, storage and export rates before routing unwanted items to the resource sinks.
@@ -1127,10 +1292,26 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                                Endpoint.bExportOnly, Endpoint.bExternal, Endpoint.Line, Endpoint.bResourceSink});
             return Endpoints;
         };
+        const bool bAlignInternalLiquidFloors = bSharedFuel && bPipe &&
+            !Sources.ContainsByPredicate([](const FEndpoint& Source) { return Source.bExternal || Source.bExportOnly; }) &&
+            !Sinks.ContainsByPredicate([&](const FEndpoint& Sink)
+            {
+                return Sink.bExternal || Sources.ContainsByPredicate([&](const FEndpoint& Source) { return Source.Row == Sink.Row; });
+            });
+        if (bAlignInternalLiquidFloors)
+        {
+            // Finish each shared flow block in deck order so later demands cannot reconnect completed blocks.
+            const auto EarlierFloor = [](const FEndpoint& A, const FEndpoint& B)
+            {
+                return A.Port.Floor < B.Port.Floor;
+            };
+            Sources.StableSort(EarlierFloor);
+            Sinks.StableSort(EarlierFloor);
+        }
         auto FlowSources = GatherEndpoints(Sources);
         auto FlowSinks = GatherEndpoints(Sinks);
         TArray<FactorySpawner::Logistics::FLink> Links;
-        const bool bLocalFuel = bInternalFuel && FootprintLimit.IsSet();
+        const bool bLocalFuel = bInternalFuel && FootprintLimit.IsSet() && !bAlignInternalLiquidFloors;
         if (!FactorySpawner::Logistics::PlanMaterialFlow(FlowSources, FlowSinks, bPipe, bLocalFuel, ItemName,
                                                         Links, OutError))
             return false;
@@ -1175,7 +1356,63 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 for (int32 Edge : Source.Edges)
                     Rates.Add(Edges[Edge].Rate);
             }
-            const auto Ports = ExpandFlow(Source.Port, true, Source.Edges.Num(), Overflow, Item, Rates);
+            FFlowPort BranchRoot = Source.Port;
+            if (bSharedFuel && Source.Edges.Num() > 1 &&
+                UFGItemDescriptor::GetForm(Item) == EResourceForm::RF_LIQUID)
+            {
+                const bool bFeedWaterFromTop = Source.bExternal && Material == TEXT("Desc_Water_C");
+                int32 BranchDeck = bFeedWaterFromTop ? INDEX_NONE : TNumericLimits<int32>::Max();
+                for (const int32 Edge : Source.Edges)
+                {
+                    const int32 Deck = Sinks[Edges[Edge].Sink].Port.Floor;
+                    BranchDeck = bFeedWaterFromTop ? FMath::Max(BranchDeck, Deck) : FMath::Min(BranchDeck, Deck);
+                }
+                if (BranchDeck > Source.Port.Floor)
+                {
+                    // Lift the stream once before splitting it. Top feed keeps lower takeoffs from
+                    // drawing water before the riser reaches the highest consumer deck.
+                    const double Z = Floors.FindChecked(BranchDeck).DeckZ + 175.0;
+                    TOptional<FBox> Location;
+                    double BestDistance = TNumericLimits<double>::Max();
+                    for (const double X : {PlatformBounds.Min.X - 450.0, PlatformBounds.Max.X + 400.0,
+                                           PlatformBounds.Min.X - 750.0, PlatformBounds.Max.X + 1000.0})
+                        for (double Y = PlatformBounds.Min.Y + 220.0; Y + 220.0 <= PlatformBounds.Max.Y; Y += 400.0)
+                        {
+                            const FBox Slot(FVector(X - 145.0, Y - 145.0, Z - 140.0),
+                                            FVector(X + 145.0, Y + 145.0, Z + 140.0));
+                            const double Distance = FMath::Abs(Source.Port.Location().X - X) +
+                                                    FMath::Abs(Source.Port.Location().Y - Y);
+                            if (Distance >= BestDistance ||
+                                PipeJunctionClearances.ContainsByPredicate([&](const FBox& Used) { return Used.Intersect(Slot); }))
+                                continue;
+                            Location = Slot;
+                            BestDistance = Distance;
+                        }
+                    if (Location)
+                    {
+                        PipeJunctionClearances.Add(*Location);
+                        const auto Junction = SpawnPipeCross(Location->GetCenter());
+                        if (Junction.Num() < 2)
+                        {
+                            OutError = FString::Printf(TEXT("Cannot create a shared riser for %s."), *ItemName);
+                            return false;
+                        }
+                        CrossFloorPipeBuildables.Add(CastChecked<AFGBuildable>(Junction[0]->GetOwner()));
+                        if (!ConnectFlow(Source.Port, {nullptr, Junction[0], BranchDeck}, Item, 0.0))
+                        {
+                            OutError = FString::Printf(TEXT("Cannot connect a shared riser for %s."), *ItemName);
+                            return false;
+                        }
+                        BranchRoot = {nullptr, Junction[1], BranchDeck};
+                        if (bFeedWaterFromTop)
+                            UE_LOG(LogFactorySpawner, Display, TEXT("Water feed rises to deck %d before %d descending branches."),
+                                BranchDeck, Source.Edges.Num());
+                        UE_LOG(LogFactorySpawner, Verbose, TEXT("Shared fluid rise for %s: deck %d to %d before %d branches"),
+                               *ItemName, Source.Port.Floor, BranchDeck, Source.Edges.Num());
+                    }
+                }
+            }
+            const auto Ports = ExpandFlow(BranchRoot, true, Source.Edges.Num(), Overflow, Item, Rates);
             if (Ports.Num() != Source.Edges.Num())
             {
                 OutError = FString::Printf(TEXT("Cannot split the %s supply"), *ItemName);

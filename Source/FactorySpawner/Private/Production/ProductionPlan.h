@@ -112,6 +112,7 @@ struct FProductionPlan
     double ResidueToBurn = 0;
     double ResidueToCoke = 0;
     double InternalFuelRate = 0;
+    int32 InternalFuelGeneratorsPerGroup = 0;
     double FuelLimitedPowerMW = 0;
     TOptional<int32> MaxHeightMeters;
     TSubclassOf<UFGItemDescriptor> PreferredMaterial;

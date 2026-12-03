@@ -1,4 +1,5 @@
 #include "BuildPlanGenerator.h"
+#include "NavigationSystem.h"
 #include "FactorySpawner.h"
 #include "Production/BuildableCache.h"
 #include "Production/ProductionPlan.h"
@@ -352,6 +353,17 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
                                             bool bSave, FBlueprintMeasurement& Measurement, FString& OutError,
                                             const FBlueprintMeasurement* Expected)
 {
+    // These actors are destroyed before the next world tick, so they must not enqueue navmesh work.
+    auto* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+    const bool bLockNavigation = Navigation && !Navigation->IsNavigationOctreeLocked();
+    if (bLockNavigation)
+        Navigation->SetNavigationOctreeLock(true);
+    ON_SCOPE_EXIT
+    {
+        if (bLockNavigation)
+            Navigation->SetNavigationOctreeLock(false);
+    };
+
     bNoSigns = Command.bNoSigns;
     PortSide = Command.PortSide.Get(EPortSide::Right);
     IConsoleVariable* Lightweight = nullptr;

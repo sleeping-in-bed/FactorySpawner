@@ -94,10 +94,10 @@ namespace
 //-------------------------------------------------
 // Buildable class loader
 //-------------------------------------------------
-template <typename T> TSubclassOf<T> UBuildableCache::GetBuildableClass(EBuildable Type)
+UClass* UBuildableCache::LoadBuildableClass(EBuildable Type)
 {
-    if (CachedClasses.Contains(Type))
-        return Cast<UClass>(CachedClasses[Type]);
+    if (const auto* Cached = CachedClasses.Find(Type))
+        return Cached->Get();
 
     FString Path;
     if (!MachineClassPaths.Contains(Type))
@@ -106,11 +106,11 @@ template <typename T> TSubclassOf<T> UBuildableCache::GetBuildableClass(EBuildab
     else
         Path = MachineClassPaths[Type];
 
-    TSubclassOf<T> LoadedClass = LoadClassSoft<T>(Path, Type);
+    const auto LoadedClass = LoadClassSoft<AFGBuildable>(Path, Type);
     if (LoadedClass)
         CachedClasses.Add(Type, LoadedClass);
 
-    return LoadedClass;
+    return LoadedClass.Get();
 }
 
 TSubclassOf<AFGBuildableConveyorBelt> UBuildableCache::GetBeltClassForTier(int32 Tier)

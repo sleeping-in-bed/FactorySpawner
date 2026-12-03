@@ -264,6 +264,14 @@ namespace FactorySpawner::Production
         return true;
     }
 
+    int MachinesPerRow(double LanesAtFullClock, double Clock)
+    {
+        const double PerRow = LanesAtFullClock > RateTolerance
+            ? std::clamp(std::floor(1.0 / (LanesAtFullClock * Clock) + RateTolerance), 1.0, 6.0)
+            : 6.0;
+        return static_cast<int>(PerRow);
+    }
+
     /// 先按单机接口的带管容量限制时钟，再按每排总流量限制台数。
     bool AllocateMachines(double Potential, double LanesAtFullClock, double MinimumClock, MachineAllocation& Result)
     {
@@ -274,10 +282,7 @@ namespace FactorySpawner::Production
         const double Clock = Potential / Count;
         if (Clock + RateTolerance < MinimumClock)
             return false;
-        const double PerRow = LanesAtFullClock > RateTolerance
-            ? std::clamp(std::floor(1.0 / (LanesAtFullClock * Clock) + RateTolerance), 1.0, 6.0)
-            : 6.0;
-        Result = {Count, Clock, static_cast<int>(PerRow)};
+        Result = {Count, Clock, MachinesPerRow(LanesAtFullClock, Clock)};
         return true;
     }
 }

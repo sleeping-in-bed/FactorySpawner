@@ -110,6 +110,9 @@ namespace FactorySpawner::Production
     bool Solve(const std::vector<Recipe>& Recipes, const std::set<std::string>& RawResources,
                const Request& Input, Solution& Result, std::string& Error);
 
+    /// 按单排物流容量和运行时钟计算每排机器上限。
+    int MachinesPerRow(double LanesAtFullClock, double Clock);
+
     /// 按总倍率、满载流量占单条物流容量的最大比例和最低时钟分配机器。
     bool AllocateMachines(double Potential, double LanesAtFullClock, double MinimumClock, MachineAllocation& Result);
 }

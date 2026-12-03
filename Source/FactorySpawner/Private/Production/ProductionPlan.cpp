@@ -1,4 +1,5 @@
 #include "ProductionPlan.h"
+#include "FactorySpawner.h"
 #include "ProductionSolver.h"
 #include "BuildableCache.h"
 #include "Buildables/FGBuildableGeneratorFuel.h"
@@ -617,25 +618,17 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     const auto RouteDiscardedProducts = [&](const FProductionRequest& LineRequest, TArray<FProductionOrder>& LineOrders,
                                              TMap<FString, double>& Outputs, int32 Line)
     {
-        const auto TakeSurplus = [&](const FString& Item)
-        {
-            const double Surplus = Outputs.FindRef(Item) - LineRequest.Targets.FindRef(Item);
-            if (Surplus > Epsilon)
-            {
-                const double Kept = Outputs.FindChecked(Item) - Surplus;
-                if (Kept > Epsilon)
-                    Outputs.FindChecked(Item) = Kept;
-                else
-                    Outputs.Remove(Item);
-            }
-            return FMath::Max(0.0, Surplus);
-        };
         double CokeRate = 0;
         if (Request.bSinkResidueAsCoke)
         {
-            const double ResidueRate = TakeSurplus(Residue);
+            const double Kept = LineRequest.Targets.FindRef(Residue);
+            const double ResidueRate = Outputs.FindRef(Residue) - Kept;
             if (ResidueRate > Epsilon)
             {
+                if (Kept > Epsilon)
+                    Outputs.FindChecked(Residue) = Kept;
+                else
+                    Outputs.Remove(Residue);
                 const int32 Index = Recipes.IndexOfByPredicate([&](const FProductionRecipe& Recipe)
                 {
                     return Recipe.Id == TEXT("Recipe_PetroleumCoke_C") && RateOf(Recipe.Inputs, Residue) > Epsilon &&
@@ -660,8 +653,10 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         Materials.Sort();
         for (const FString& Item : Materials)
         {
-            const double NetSurplus = Resolved.SinkByproducts.Contains(Item) ? TakeSurplus(Item) : 0.0;
-            const double Rate = NetSurplus + (Item == Coke ? CokeRate : 0.0);
+            double NetOutput = 0.0;
+            if (Resolved.SinkByproducts.Contains(Item))
+                Outputs.RemoveAndCopyValue(Item, NetOutput);
+            const double Rate = NetOutput + (Item == Coke ? CokeRate : 0.0);
             if (Rate > Epsilon)
                 Plan.SunkByproducts.FindOrAdd(Item) += Rate;
         }
@@ -834,6 +829,74 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     Command.bNoFoundations = Request.bNoFoundations;
     Command.bNoSigns = Request.bNoSigns;
 
+    // A closed two-stage chain can use repeated whole-machine fluid groups.
+    TMap<int32, int32> MatchedRowSizes;
+    int32 GeneratorsPerGroup = FuelGeneratorCount;
+    if ((Request.MaxFootprintMeters || Plan.bMinimizeMaterials) && FuelGeneratorCount > 0 &&
+        Plan.Imports.FindRef(Fuel) <= Epsilon && !Plan.Storage)
+    {
+        const FProductionOrder* FuelOrder = nullptr;
+        int32 FuelOrders = 0;
+        for (const auto& Order : Orders)
+            if (Recipes[Order.RecipeIndex].Outputs.ContainsByPredicate([&](const auto& Rate) { return Rate.Item == Fuel; }))
+            {
+                FuelOrder = &Order;
+                ++FuelOrders;
+            }
+        if (FuelOrders == 1 && FuelOrder)
+        {
+            const auto& BurnerFeed = Recipes[FuelOrder->RecipeIndex];
+            for (const auto& Input : BurnerFeed.Inputs)
+            {
+                if (!IsFluid(Plan.Items.FindChecked(Input.Item)) ||
+                    Plan.Imports.FindRef(Input.Item) > Epsilon || Plan.Exports.FindRef(Input.Item) > Epsilon)
+                    continue;
+                const FProductionOrder* Upstream = nullptr;
+                double UpstreamRate = 0.0;
+                bool bClosed = true;
+                for (const auto& Order : Orders)
+                {
+                    const auto& Recipe = Recipes[Order.RecipeIndex];
+                    if (&Order != FuelOrder && Recipe.Inputs.ContainsByPredicate([&](const auto& Rate) { return Rate.Item == Input.Item; }))
+                        bClosed = false;
+                    if (const auto* Output = Recipe.Outputs.FindByPredicate([&](const auto& Rate) { return Rate.Item == Input.Item; }))
+                    {
+                        if (Upstream || &Order == FuelOrder)
+                            bClosed = false;
+                        Upstream = &Order;
+                        UpstreamRate = Output->PerMinute;
+                    }
+                }
+                if (!bClosed || !Upstream || !FMath::IsNearlyEqual(Upstream->Potential * UpstreamRate, FuelOrder->Potential * Input.PerMinute, Epsilon))
+                    continue;
+                const int32 UpstreamCount = FMath::RoundToInt(Upstream->Potential);
+                const int32 FuelCount = FMath::RoundToInt(FuelOrder->Potential);
+                if (UpstreamCount < 1 || FuelCount < 1 ||
+                    !FMath::IsNearlyEqual(Upstream->Potential, double(UpstreamCount), Epsilon) ||
+                    !FMath::IsNearlyEqual(FuelOrder->Potential, double(FuelCount), Epsilon))
+                    continue;
+                for (int32 Units = FMath::Min(6, FuelCount); Units >= 1; --Units)
+                {
+                    if (FuelCount % Units != 0)
+                        continue;
+                    const int32 Groups = FuelCount / Units;
+                    if (Groups < 2 || UpstreamCount % Groups != 0 || FuelGeneratorCount % Groups != 0 ||
+                        UpstreamCount / Groups > 6 || Plan.InternalFuelRate / Groups > Plan.PipeCapacity * 0.90)
+                        continue;
+                    MatchedRowSizes.Add(Upstream->RecipeIndex, UpstreamCount / Groups);
+                    MatchedRowSizes.Add(FuelOrder->RecipeIndex, Units);
+                    GeneratorsPerGroup = FuelGeneratorCount / Groups;
+                    Plan.InternalFuelGeneratorsPerGroup = GeneratorsPerGroup;
+                    UE_LOG(LogFactorySpawner, Display, TEXT("Matched %d fluid groups, each with %d upstream machines, %d fuel producers and %d generators."),
+                        Groups, UpstreamCount / Groups, Units, GeneratorsPerGroup);
+                    break;
+                }
+                if (!MatchedRowSizes.IsEmpty())
+                    break;
+            }
+        }
+    }
+
     for (const FProductionOrder& Order : Orders)
     {
         const FProductionRecipe& Recipe = Recipes[Order.RecipeIndex];
@@ -855,7 +918,37 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
                                     *Recipe.Id);
             return false;
         }
-        const auto [Count, Clock, PerRow] = Allocation;
+        const int32 PlannedCount = Allocation.Count;
+        const int32 PlannedGroupSize = MatchedRowSizes.FindRef(Order.RecipeIndex);
+        const bool bReserve = PlannedGroupSize > 0 && PlannedCount % PlannedGroupSize == 0 &&
+            FMath::IsNearlyEqual(Order.Potential, double(PlannedCount), Epsilon);
+        const int32 GroupSize = PlannedGroupSize + (bReserve ? 1 : 0);
+        const bool bFinishingReserve = Plan.InternalFuelGeneratorsPerGroup > 0 &&
+            PlannedCount >= 20 && Recipe.Id == TEXT("Recipe_Alternate_PolyesterFabric_C") &&
+            Plan.SunkByproducts.FindRef(TEXT("Desc_Fabric_C")) > Epsilon;
+        const int32 Count = PlannedCount + (bReserve ? PlannedCount / PlannedGroupSize : 0) + (bFinishingReserve ? 1 : 0);
+        // Size the fluid routes for the sustained recipe balance. The additional underclocked
+        // machines leave capacity for short interruptions without changing the generator demand.
+        const double RouteClock = Order.Potential / FMath::Max(Count, 1);
+        const bool bCrudeRefining = Recipe.Inputs.ContainsByPredicate([](const auto& Rate)
+        {
+            return Rate.Item == TEXT("Desc_LiquidOil_C");
+        });
+        const double Clock = bReserve ? RouteClock * (bCrudeRefining ? 1.02 : 1.05)
+            : bFinishingReserve ? FMath::Min(1.0, RouteClock * 1.05) : RouteClock;
+        if (bFinishingReserve)
+            UE_LOG(LogFactorySpawner, Display, TEXT("Installed lower-deck fabric reserve: %d machines at %.2f%%, nominal %.2f%%."),
+                Count, Clock * 100.0, RouteClock * 100.0);
+        if (bReserve)
+            UE_LOG(LogFactorySpawner, Display, TEXT("Installed fluid reserve for %s: %d machines at %.2f%%, with planned flow equivalent to %.2f full machines."),
+                *Recipe.Id, Count, Clock * 100.0, Order.Potential);
+        if (Clock + Epsilon < Defaults->GetCurrentMinPotential())
+        {
+            Error = FString::Printf(TEXT("%s cannot run that slowly with the available belt/pipe tier. Increase the target rate or tier."),
+                                    *Recipe.Id);
+            return false;
+        }
+        const int32 PerRow = Solver::MachinesPerRow(LanesAtFullClock, Clock);
         const auto* Variable = Cast<AFGBuildableManufacturerVariablePower>(Defaults);
         const UFGRecipe* RecipeData = Classes[Order.RecipeIndex].GetDefaultObject();
         const double BasePeak = Variable
@@ -863,9 +956,11 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
                          RecipeData->GetPowerConsumptionConstant() + RecipeData->GetPowerConsumptionFactor())
             : Defaults->GetDefaultProducingPowerConsumption();
         Plan.PeakPowerMW += BasePeak * FMath::Pow(Clock, 1.32192809489) * Count;
-        for (int32 Remaining = Count; Remaining > 0; Remaining -= PerRow)
+        for (int32 Remaining = Count; Remaining > 0;)
         {
-            const int32 RowCount = FMath::Min(PerRow, Remaining);
+            const int32 WithinGroup = GroupSize > 0 ? GroupSize - ((Count - Remaining) % GroupSize) : Remaining;
+            const int32 RowCount = FMath::Min3(PerRow, Remaining, WithinGroup);
+            Remaining -= RowCount;
             FProductionRow& Flow = Plan.Rows.AddDefaulted_GetRef();
             auto& Row = Flow.Build;
             Row.Count = RowCount;
@@ -886,13 +981,14 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             Flow.Outputs = Recipe.Outputs;
             for (auto* Rates : {&Flow.Inputs, &Flow.Outputs})
                 for (auto& Rate : *Rates)
-                    Rate.PerMinute *= Clock * RowCount;
+                    Rate.PerMinute *= RouteClock * RowCount;
         }
     }
     for (int32 Remaining = FuelGeneratorCount; Remaining > 0;)
     {
         auto& Row = Plan.Rows.AddDefaulted_GetRef().Build;
-        Row.Count = FMath::Min(Remaining, 6);
+        const int32 WithinGroup = GeneratorsPerGroup - ((FuelGeneratorCount - Remaining) % GeneratorsPerGroup);
+        Row.Count = FMath::Min3(Remaining, 6, WithinGroup);
         Row.MachineType = EBuildable::FuelGenerator;
         Row.Floor = 1;
         // A shared trunk is safe at the same height. Bounded layouts can allocate separate feeds to each floor.
@@ -905,13 +1001,18 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         if (!SinkClass || !Available.ContainsByPredicate([](const auto& Class)
             { return GetNameSafe(Class.Get()) == TEXT("Recipe_ResourceSink_C"); }))
         {
-            Error = TEXT("Unlock the AWESOME Sink to dispose of surplus items inside the blueprint.");
+            Error = TEXT("Unlock the AWESOME Sink to recycle items inside the blueprint.");
             return false;
         }
         const double Power = SinkClass.GetDefaultObject()->GetDefaultProducingPowerConsumption();
         TArray<FString> ItemsToSink;
         Plan.SunkByproducts.GetKeys(ItemsToSink);
         ItemsToSink.Sort();
+        double TotalRate = 0.0;
+        for (const FString& Item : ItemsToSink)
+            TotalRate += Plan.SunkByproducts.FindChecked(Item);
+        const int32 SinkCount = FMath::Max(1, FMath::CeilToInt((TotalRate - Epsilon) / Plan.BeltCapacity));
+        const double InletRate = FMath::Min(TotalRate / SinkCount, Plan.BeltCapacity);
         double Space = 0;
         for (const FString& Item : ItemsToSink)
         {
@@ -925,7 +1026,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
                     Row.MachineType = EBuildable::ResourceSink;
                     Flow.bResourceSink = true;
                     Plan.PeakPowerMW += Power;
-                    Space = Plan.BeltCapacity;
+                    Space = InletRate;
                 }
                 const double Rate = FMath::Min(Remaining, Space);
                 Plan.Rows.Last().Inputs.Add({Item, Rate});
@@ -1032,14 +1133,17 @@ FString DescribeProduction(const FProductionPlan& Plan)
         for (int32 Index = 0; Index < Plan.SupermarketLines.Num(); ++Index)
         {
             const auto& Line = Plan.SupermarketLines[Index];
+            if (!Line.Stock.Contains(Line.Product))
+                continue;
             const auto Item = Plan.Items.FindChecked(Line.Product);
             Lines.Add(FString::Printf(TEXT("%s %.2f / %.2f items/min"),
                 *UFGItemDescriptor::GetItemName(Item).ToString(), Refill[Index] * Line.TargetRate, Line.TargetRate));
         }
         FString Summary = FString::Printf(TEXT("%d machines, estimated machine peak %.0f MW\nFull-load inputs: %s\n"
-                                               "Planned supply: %s\nRefill estimate with all branches open: %s"),
-                                           Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Offered),
-                                           *FString::Join(Lines, TEXT(", ")));
+                                               "Planned supply: %s"),
+                                           Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Offered));
+        if (!Lines.IsEmpty())
+            Summary += TEXT("\nRefill estimate with all branches open: ") + FString::Join(Lines, TEXT(", "));
         if (!Plan.Exports.IsEmpty())
             Summary += TEXT("\nByproduct exports: ") + DescribeRates(Plan.Exports);
         return Summary + SinkSummary + AlternateSummary;

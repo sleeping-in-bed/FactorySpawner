@@ -60,6 +60,8 @@ class FBuildPlanGenerator
         FIntVector Dimensions = FIntVector::ZeroValue;
         /// 实际包围盒尺寸（厘米）。
         FVector Size = FVector::ZeroVector;
+        /// 受限建筑占地（厘米），跨层管线及其配套设施不计入。
+        TOptional<FVector2D> LimitedFootprint;
         /// 传送带总长（厘米）。
         double BeltLength = 0;
         /// 升降机数量。
@@ -241,6 +243,7 @@ class FBuildPlanGenerator
 
     // Blueprint output
     TArray<AFGBuildable*> BuildablesForBlueprint;
+    TSet<const AFGBuildable*> CrossFloorPipeBuildables;
 
     // Layout state
     TMap<int32, FFloorLayout> Floors;

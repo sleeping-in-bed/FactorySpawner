@@ -397,10 +397,22 @@ bool FactorySpawner::Layout::PlanProductionLayout(const FFactoryCommand& Command
                 Order.Add(Index);
         Order.StableSort([&](int32 A, int32 B) { return BaseFloors[A] < BaseFloors[B]; });
 
+        const bool bSharedFuel = Production && Production->InternalFuelGeneratorsPerGroup > 0;
+        const bool bPackProductionBelowGenerators = bSharedFuel && ExplicitFloors.IsEmpty();
+        if (bPackProductionBelowGenerators)
+            Order.StableSort([&](int32 A, int32 B)
+            {
+                return Rows[A].Plan.Build.MachineType != EBuildable::FuelGenerator &&
+                       Rows[B].Plan.Build.MachineType == EBuildable::FuelGenerator;
+            });
+
         // Leave space for the exterior interface and piping/conveyor corridors. Test the routed envelope as well.
         for (const double MarginX : {1000.0, 1600.0, 2400.0, 3200.0, 4000.0})
         {
-            for (const double MarginY : {200.0, 1000.0})
+            const TArray<double, TInlineAllocator<3>> MarginsY = bSharedFuel ?
+                TArray<double, TInlineAllocator<3>>{200.0, 600.0, 1000.0} :
+                TArray<double, TInlineAllocator<3>>{200.0, 1000.0};
+            for (const double MarginY : MarginsY)
             {
                 DeckLimit = FVector2D(FootprintLimit->X - MarginX, FootprintLimit->Y - MarginY);
                 TArray<int32> Assignment;
@@ -413,7 +425,7 @@ bool FactorySpawner::Layout::PlanProductionLayout(const FFactoryCommand& Command
                 while (ExplicitFloors.Contains(Floor))
                     ++Floor;
                 FLayoutCandidate Candidate;
-                if (!PairedFuelFloors.IsEmpty() && TryPack(PairedFuelFloors, Candidate))
+                if (!bPackProductionBelowGenerators && !PairedFuelFloors.IsEmpty() && TryPack(PairedFuelFloors, Candidate))
                 {
                     Candidate.bLocalFuel = true;
                     Candidates.Add(MoveTemp(Candidate));

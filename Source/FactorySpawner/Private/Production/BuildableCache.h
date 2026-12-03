@@ -31,7 +31,10 @@ class FACTORYSPAWNER_API UBuildableCache : public UObject
   public:
     // Buildable class loader
     template <typename T>
-    TSubclassOf<T> GetBuildableClass(EBuildable Type);
+    TSubclassOf<T> GetBuildableClass(EBuildable Type)
+    {
+        return LoadBuildableClass(Type);
+    }
 
     TSubclassOf<class AFGBuildableConveyorBelt> GetBeltClassForTier(int32 Tier);
     void SetBeltClass(int32 Tier);
@@ -52,6 +55,8 @@ class FACTORYSPAWNER_API UBuildableCache : public UObject
     void ClearCache();
 
   private:
+    UClass* LoadBuildableClass(EBuildable Type);
+
     // Instance-level caches
     UPROPERTY()
     TMap<EBuildable, TSubclassOf<AFGBuildable>> CachedClasses;
