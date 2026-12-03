@@ -506,33 +506,50 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
     if (From.Floor == To.Floor)
         return ConnectPipeRoute(From.Pipe, To.Pipe, Item, Rate, HeadCeiling);
 
-    double ShaftX = PlatformBounds.Min.X - 1300.0;
-    double ShaftY = (Start.Y + End.Y) / 2.0;
-    if (FootprintLimit)
+    const double PreferredY = (Start.Y + End.Y) / 2.0;
+    const double MinY = FootprintLimit ? PlatformBounds.Min.Y : PreferredY;
+    const double MaxY = FootprintLimit ? MinY + FMath::Max(0.0, FootprintLimit->Y - 2000.0) : PreferredY;
+    FVector2D BestShaft;
+    double BestDistance = TNumericLimits<double>::Max();
+    FBox BestSpace(ForceInit);
+    // Keep both horizontal legs short while leaving clearance for the riser and its pump poles.
+    for (const double Side : {-1.0, 1.0})
     {
-        TOptional<FBox> Slot;
-        const double MinY = PlatformBounds.Min.Y;
-        // Reuse shaft positions for disjoint vertical spans. Reserve enough space for pumps and their power poles.
-        const double MaxY = MinY + FMath::Max(0.0, FootprintLimit->Y - 2000.0);
-        for (int32 Lane = 0; !Slot; ++Lane)
+        // A capped layout reserves its riser corridor on the left.
+        if (FootprintLimit && Side > 0.0)
+            break;
+        const double EdgeX = Side < 0.0 ? PlatformBounds.Min.X : PlatformBounds.Max.X;
+        for (int32 Lane = 0; ; ++Lane)
         {
-            const double X = PlatformBounds.Min.X - 1400.0 - 450.0 * Lane;
+            const double X = EdgeX + Side * (1400.0 + 450.0 * Lane);
+            const double HorizontalDistance = FMath::Abs(X - Start.X) + FMath::Abs(X - End.X);
+            const bool bBeyondEndpoints = Side * (X - Start.X) >= 0.0 && Side * (X - End.X) >= 0.0;
+            if (bBeyondEndpoints && HorizontalDistance >= BestDistance)
+                break;
             for (double Y = MinY; Y <= MaxY; Y += 650.0)
             {
                 const FBox Space(FVector(X - 160.0, Y - 140.0, FMath::Min(Start.Z, End.Z) - 150.0),
                                  FVector(X + 160.0, Y + 450.0, FMath::Max(Start.Z, End.Z) + 150.0));
                 if (PipeShaftClearances.ContainsByPredicate([&](const FBox& Used) { return Used.Intersect(Space); }))
                     continue;
-                ShaftX = X;
-                ShaftY = Y;
-                Slot = Space;
-                break;
+                const FVector2D Shaft(X, Y);
+                const double Distance = FVector2D::Distance(Shaft, FVector2D(Start)) +
+                                        FVector2D::Distance(Shaft, FVector2D(End));
+                if (Distance < BestDistance)
+                {
+                    BestDistance = Distance;
+                    BestShaft = FVector2D(X, Y);
+                    BestSpace = Space;
+                }
+                if (FootprintLimit)
+                    break;
             }
+            if (FootprintLimit && BestSpace.IsValid)
+                break;
         }
-        PipeShaftClearances.Add(Slot.GetValue());
     }
-    else
-        ShaftX -= 450.0 * PipeShaftCount++;
+    PipeShaftClearances.Add(BestSpace);
+    const FVector TowardFactory = BestShaft.X < PlatformBounds.Min.X ? FVector::ForwardVector : -FVector::ForwardVector;
     const FRotator CrossRotation = FRotationMatrix::MakeFromXY(FVector::UpVector, FVector::ForwardVector).Rotator();
     const auto TakePort = [](TArray<UFGPipeConnectionComponent*>& Ports, const FVector& Facing)
     {
@@ -543,16 +560,16 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
         return Ports.Pop();
     };
     const int32 FirstRouteBuildable = BuildablesForBlueprint.Num();
-    auto Entry = SpawnPipeCross(FVector(ShaftX, ShaftY, Start.Z), CrossRotation);
-    auto Exit = SpawnPipeCross(FVector(ShaftX, ShaftY, End.Z), CrossRotation);
+    auto Entry = SpawnPipeCross(FVector(BestShaft, Start.Z), CrossRotation);
+    auto Exit = SpawnPipeCross(FVector(BestShaft, End.Z), CrossRotation);
     if (Entry.Num() != 4 || Exit.Num() != 4)
         return false;
     const FVector AlongShaft = End.Z > Start.Z ? FVector::UpVector : FVector::DownVector;
     auto* RiseIn = TakePort(Entry, AlongShaft);
     auto* RiseOut = TakePort(Exit, -AlongShaft);
-    if (!ConnectPipeRoute(From.Pipe, TakePort(Entry, FVector::ForwardVector), Item, 0.0, HeadCeiling) ||
+    if (!ConnectPipeRoute(From.Pipe, TakePort(Entry, TowardFactory), Item, 0.0, HeadCeiling) ||
         !ConnectPipeRoute(RiseIn, RiseOut, Item, 0.0, HeadCeiling) ||
-        !ConnectPipeRoute(TakePort(Exit, FVector::ForwardVector), To.Pipe, Item, Rate, HeadCeiling))
+        !ConnectPipeRoute(TakePort(Exit, TowardFactory), To.Pipe, Item, Rate, HeadCeiling))
         return false;
 
     // The route owns the pipes, junctions, and pump power hardware built by these calls.
@@ -832,7 +849,11 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
         }
         else
         {
-            Position.X = FMath::Min(Position.X - 500.0, PlatformBounds.Min.X - 600.0);
+            // Keep a riser's manifold on its side of the factory.
+            if (Position.X > PlatformBounds.GetCenter().X)
+                Position.X = FMath::Max(Position.X + 500.0, PlatformBounds.Max.X + 600.0);
+            else
+                Position.X = FMath::Min(Position.X - 500.0, PlatformBounds.Min.X - 600.0);
             Position.Y += 400.0 * ((LogisticsJunction++ % 5) + 1);
         }
         FFlowPort Trunk;

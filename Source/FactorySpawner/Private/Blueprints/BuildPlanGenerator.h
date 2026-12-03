@@ -285,7 +285,6 @@ class FBuildPlanGenerator
     TArray<FBox> MachineClearances;
     TArray<FBox> InteriorLiftClearances;
     int32 LogisticsJunction = 0;
-    int32 PipeShaftCount = 0;
     TOptional<FVector2D> FootprintLimit;
     TArray<FBox> PipeShaftClearances;
     TArray<FBox> PipeJunctionClearances;

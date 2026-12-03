@@ -205,7 +205,9 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
             const FVector Right = B.GetComponentLocation();
             if (bSharedRiser)
                 return Left.Z == Right.Z ? Left.Y < Right.Y : Left.Z < Right.Z;
-            return FootprintLimit ? Left.Y < Right.Y : Left.Z < Right.Z;
+            if (FootprintLimit)
+                return Left.Y < Right.Y;
+            return Left.Z == Right.Z ? Left.Y < Right.Y : Left.Z < Right.Z;
         });
         const double ShaftX = PlatformBounds.Min.X - (FootprintLimit ? 1000.0 : 1600.0) - 650.0 * LocalLane;
         const double InletZ = FootprintLimit ? Floors.FindChecked(InletFloor).DeckZ : GroundZ;
@@ -242,7 +244,7 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
             double BranchY = Target.Y - 350.0 - 270.0 * LocalLane;
             // Junctions need separation within a deck. Reset the offset on the next
             // deck so a tall trunk does not drift outside the building sideways.
-            if (FootprintLimit && (!bSharedRiser || FMath::IsNearlyEqual(LastBranchZ, Target.Z, 20.0)))
+            if ((FootprintLimit && !bSharedRiser) || FMath::IsNearlyEqual(LastBranchZ, Target.Z, 20.0))
                 BranchY = FMath::Max(BranchY, LastBranchY + 420.0);
             Junctions.Emplace(ShaftX, BranchY, Target.Z);
             LastBranchY = BranchY;
@@ -277,10 +279,7 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
             }
             if (Lane.Sections.IsValidIndex(SectionIndex + 1))
             {
-                const FVector Next = Lane.Sections[SectionIndex + 1]->GetComponentLocation();
-                const FVector Direction = bSharedRiser ? Junctions[SectionIndex + 1] - Junction :
-                    FVector(0.0, Next.Y - Target.Y, Next.Z - Target.Z);
-                Previous = TakePort(Ports, Direction);
+                Previous = TakePort(Ports, Junctions[SectionIndex + 1] - Junction);
             }
         }
         UE_LOG(LogFactorySpawner, Display, TEXT("Generator fluid inlet %d: %s, %.2f m3/min, %d sections"),

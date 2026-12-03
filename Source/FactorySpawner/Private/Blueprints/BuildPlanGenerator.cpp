@@ -1586,7 +1586,8 @@ TArray<UFGPipeConnectionComponent*> FBuildPlanGenerator::SpawnPipeCross(const FV
 
 bool FBuildPlanGenerator::SpawnPipeAndConnect(UFGPipeConnectionComponent* From, UFGPipeConnectionComponent* To)
 {
-    if (From && To && !From->GetConnection() && !To->GetConnection())
+    if (From && To && !From->GetConnection() && !To->GetConnection() &&
+        !From->GetComponentLocation().Equals(To->GetComponentLocation(), 1.0))
     {
         const auto PipeClass = Cache->GetBuildableClass<AFGBuildablePipeline>(EBuildable::Pipeline);
         auto* Pipe = PipeClass ? Cast<AFGBuildablePipeline>(
