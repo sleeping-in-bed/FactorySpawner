@@ -186,7 +186,6 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
         });
         return Ports.Pop();
     };
-    TMap<int32, int32> FloorLanes;
     for (int32 Index = 0; Index < GeneratorPipeLanes.Num(); ++Index)
     {
         auto& Lane = GeneratorPipeLanes[Index];
@@ -198,21 +197,27 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
         const bool bSharedRiser = FootprintLimit && Production && Production->InternalFuelGeneratorsPerGroup > 0 &&
             Lane.Item == GeneratorFuel;
         const int32 InletFloor = FootprintLimit ? Lane.Floor : GroundFloor;
-        const int32 LocalLane = FootprintLimit ? FloorLanes.FindOrAdd(InletFloor)++ : Index;
         Lane.Sections.StableSort([&](const UFGPipeConnectionComponent& A, const UFGPipeConnectionComponent& B)
         {
             const FVector Left = A.GetComponentLocation();
             const FVector Right = B.GetComponentLocation();
-            if (bSharedRiser)
-                return Left.Z == Right.Z ? Left.Y < Right.Y : Left.Z < Right.Z;
-            if (FootprintLimit)
+            if (FootprintLimit && !bSharedRiser)
                 return Left.Y < Right.Y;
             return Left.Z == Right.Z ? Left.Y < Right.Y : Left.Z < Right.Z;
         });
-        const double ShaftX = PlatformBounds.Min.X - (FootprintLimit ? 1000.0 : 1600.0) - 650.0 * LocalLane;
+        TArray<double, TInlineAllocator<16>> SectionX;
+        for (const auto* Section : Lane.Sections)
+            SectionX.Add(Section->GetComponentLocation().X);
+        SectionX.Sort();
+        // Keep the manifold near the middle of its own generator group.
+        const double TargetX = SectionX[SectionX.Num() / 2];
+        const double ShaftX = FMath::Clamp(TargetX - 520.0, PlatformBounds.Min.X + 200.0,
+                                          PlatformBounds.Max.X - 200.0);
         const double InletZ = FootprintLimit ? Floors.FindChecked(InletFloor).DeckZ : GroundZ;
-        const double InletY = bSharedRiser ? Lane.Sections[0]->GetComponentLocation().Y - 950.0 :
-            PlatformBounds.Min.Y - (FootprintLimit ? 500.0 : 1150.0);
+        const double FirstY = Lane.Sections[0]->GetComponentLocation().Y;
+        const double MinY = PlatformBounds.Min.Y + 200.0;
+        const double MaxY = PlatformBounds.Max.Y - 450.0;
+        const double InletY = FootprintLimit ? FMath::Clamp(FirstY - 950.0, MinY, MaxY) : FirstY - 950.0;
         const FVector Entry(ShaftX, InletY, InletZ + 175.0);
         auto Ports = SpawnPipeCross(Entry);
         if (Ports.Num() != 4)
@@ -241,10 +246,34 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
         for (const auto* Section : Lane.Sections)
         {
             const FVector Target = Section->GetComponentLocation();
-            double BranchY = Target.Y - 350.0 - 270.0 * LocalLane;
+            double BranchY = Target.Y - 350.0;
             // Junctions need separation within a deck. Reset the offset on the next
             // deck so a tall trunk does not drift outside the building sideways.
-            if ((FootprintLimit && !bSharedRiser) || FMath::IsNearlyEqual(LastBranchZ, Target.Z, 20.0))
+            if (FootprintLimit)
+            {
+                // Keep openings distinct along the same deck while placing takeoffs inside the footprint.
+                const double PreferredY = FMath::Clamp(BranchY, MinY, MaxY);
+                double BestDistance = TNumericLimits<double>::Max();
+                for (double Y = MinY; Y <= MaxY; Y += 420.0)
+                {
+                    const double Distance = FMath::Abs(Y - PreferredY);
+                    if (Distance >= BestDistance ||
+                        (FMath::IsNearlyEqual(Entry.Z, Target.Z, 20.0) && FMath::Abs(Entry.Y - Y) < 419.0) ||
+                        Junctions.ContainsByPredicate([&](const FVector& Other)
+                        {
+                            return FMath::IsNearlyEqual(Other.Z, Target.Z, 20.0) && FMath::Abs(Other.Y - Y) < 419.0;
+                        }))
+                        continue;
+                    BranchY = Y;
+                    BestDistance = Distance;
+                }
+                if (BestDistance == TNumericLimits<double>::Max())
+                {
+                    OutError = TEXT("The generator group needs more room for distinct pipe junctions.");
+                    return false;
+                }
+            }
+            else if (FMath::IsNearlyEqual(LastBranchZ, Target.Z, 20.0))
                 BranchY = FMath::Max(BranchY, LastBranchY + 420.0);
             Junctions.Emplace(ShaftX, BranchY, Target.Z);
             LastBranchY = BranchY;
@@ -268,7 +297,8 @@ bool FBuildPlanGenerator::BuildGeneratorPipes(FString& OutError)
                 OutError = TEXT("Could not build a generator fluid junction.");
                 return false;
             }
-            auto* Branch = TakePort(Ports, FVector::ForwardVector);
+            const FVector Facing = Target.X >= Junction.X ? FVector::ForwardVector : -FVector::ForwardVector;
+            auto* Branch = TakePort(Ports, Facing);
             auto* In = TakePort(Ports, Approach);
             const bool bTrunkConnected = ConnectPipeRoute(Previous, In, Lane.Item, 0.0, HeadCeiling);
             double BranchHead = HeadCeiling;

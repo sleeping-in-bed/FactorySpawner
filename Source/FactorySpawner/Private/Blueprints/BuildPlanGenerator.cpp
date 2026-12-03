@@ -48,7 +48,6 @@ namespace
     }
 
     constexpr double LiftSectionHeight = 4000.0;
-    constexpr double LiftLaneSpacing = 1600.0;
     constexpr double ConveyorApproachMax = 220.0;
 
     using FConveyorRoute = TArray<FVector, TInlineAllocator<6>>;
@@ -598,11 +597,7 @@ bool FBuildPlanGenerator::ProcessRow(const FPreparedRow& Row, int64 BiomassOffse
         {
             const FBox Bounds = Buildable->GetComponentsBoundingBox(true);
             if (Bounds.IsValid)
-            {
                 Floor.Top = FMath::Max(Floor.Top, Bounds.Max.Z);
-                if (Production || FootprintLimit)
-                    MachineClearances.Add(Bounds.ExpandBy(FVector(65.0, 65.0, 60.0)));
-            }
         }
     }
     return true;
@@ -1032,59 +1027,6 @@ void FBuildPlanGenerator::SpawnLiftOrBeltAndConnect(UFGFactoryConnectionComponen
     }
 }
 
-bool FBuildPlanGenerator::CanRunBeltDirectly(const UFGFactoryConnectionComponent* From,
-                                             const UFGFactoryConnectionComponent* To) const
-{
-    const FVector Start = From->GetComponentLocation();
-    const FVector End = To->GetComponentLocation();
-    const double Distance = FVector::Distance(Start, End);
-    if (Distance > 12000.0)
-        return false;
-
-    FBox Span(Start, Start);
-    Span += End;
-    Span = Span.ExpandBy(ConveyorApproachMax);
-    TArray<const FBox*, TInlineAllocator<32>> Obstacles;
-    for (const FBox& Box : MachineClearances)
-        if (Box.Intersect(Span))
-            Obstacles.Add(&Box);
-    if (Obstacles.IsEmpty())
-        return true;
-
-    const double Approach = FMath::Min(Distance * 0.65, ConveyorApproachMax);
-    const FVector StartTangent = From->GetConnectorNormal() * Approach;
-    const FVector EndTangent = -To->GetConnectorNormal() * Approach;
-    const int32 Steps = FMath::Max(3, FMath::CeilToInt(Distance / 200.0));
-    FVector Previous = Start;
-    for (int32 Step = 1; Step <= Steps; ++Step)
-    {
-        const FVector Point = FMath::CubicInterp(Start, StartTangent, End, EndTangent, double(Step) / Steps);
-        const FVector Direction = Point - Previous;
-        if (Obstacles.ContainsByPredicate([&](const FBox* Box)
-        {
-            return FMath::LineBoxIntersection(*Box, Previous, Point, Direction);
-        }))
-            return false;
-        Previous = Point;
-    }
-    return true;
-}
-
-bool FBuildPlanGenerator::CanRunBeltViaAisle(const FVector& Start, const FVector& End, double TrackX,
-                                                double StartY, double EndY) const
-{
-    const auto Route = MakeConveyorRoute(Start, End, TrackX, StartY, EndY);
-    for (int32 Index = 1; Index < Route.Num(); ++Index)
-    {
-        if (MachineClearances.ContainsByPredicate([&](const FBox& Box)
-        {
-            return FMath::LineBoxIntersection(Box, Route[Index - 1], Route[Index], Route[Index] - Route[Index - 1]);
-        }))
-            return false;
-    }
-    return true;
-}
-
 bool FBuildPlanGenerator::SpawnBeltAndConnect(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To,
                                                  TOptional<double> BypassX, TOptional<double> FromAisleY,
                                                  TOptional<double> ToAisleY, bool bShortApproach, int32 BeltTier)
@@ -1099,6 +1041,11 @@ bool FBuildPlanGenerator::SpawnBeltAndConnect(UFGFactoryConnectionComponent* Fro
                                         : Cache->GetBuildableClass<AFGBuildableConveyorBelt>(EBuildable::Belt);
     const FVector FromLoc = From->GetComponentLocation();
     const FVector ToLoc = To->GetComponentLocation();
+    if (FromLoc.ContainsNaN() || ToLoc.ContainsNaN() || FromLoc.Equals(ToLoc, 1.0))
+    {
+        bBuildFailed = true;
+        return false;
+    }
     const FTransform BeltTransform(From->GetConnectorNormal().Rotation(), FromLoc);
     auto* Belt = BeltClass ? World->SpawnActorDeferred<AFGBuildableConveyorBelt>(BeltClass, BeltTransform,
         nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn) : nullptr;
@@ -1192,7 +1139,8 @@ AFGBuildableConveyorLift* FBuildPlanGenerator::SpawnLift(const FVector& Location
         return nullptr;
 
     const FTransform InputTransform(FRotator(0, InputYaw, 0), Location);
-    AFGBuildableConveyorLift* Lift = World->SpawnActorDeferred<AFGBuildableConveyorLift>(LiftClass, InputTransform);
+    AFGBuildableConveyorLift* Lift = World->SpawnActorDeferred<AFGBuildableConveyorLift>(LiftClass, InputTransform,
+        nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
     if (!Lift)
         return nullptr;
 
@@ -1398,11 +1346,8 @@ bool FBuildPlanGenerator::BuildBiomassSupply(FString& OutError)
             const FVector A = From->GetComponentLocation();
             const FVector B = To->GetComponentLocation();
             const bool bCrossFloor = !FMath::IsNearlyEqual(A.Z, B.Z, 10.0);
-            const double Offset = 450.0 + ((Index - Start) % 2) * 800.0;
-            const double ShaftX = PortSide == EPortSide::Left ? Location.X - Offset : Location.X + Offset;
-            const bool bConnected = bCrossFloor
-                ? ConnectRowConveyors(From, To, ShaftX, true, Location.Y, {}, Location.Y, true)
-                : SpawnBeltAndConnect(From, To, {}, {}, {}, true);
+            const bool bConnected = ConnectFlow({From, nullptr, 0}, {To, nullptr, bCrossFloor ? 1 : 0},
+                                                {}, 0.0);
             if (!bConnected)
             {
                 OutError = FString::Printf(TEXT("Could not connect biomass fuel inlet %d."), Lane + 1);
@@ -1435,7 +1380,6 @@ bool FBuildPlanGenerator::ConnectRows(const TArray<FPreparedRow>& Rows,
 
     // Only previous rows are eligible suppliers, so no connection creates a production loop.
     TMap<TSubclassOf<UFGItemDescriptor>, TArray<int32>> SupplierRows;
-    int32 RouteCount = 0;
     for (int32 RowIndex = 0; RowIndex < RowConveyors.Num(); ++RowIndex)
     {
         const FRowConveyors& Row = RowConveyors[RowIndex];
@@ -1451,18 +1395,15 @@ bool FBuildPlanGenerator::ConnectRows(const TArray<FPreparedRow>& Rows,
             {
                 return Port.Item == Input.Item && !Port.Connection->GetConnection();
             });
-            const double ShaftX = PlatformBounds.Min.X - 1000.0 - RouteCount * LiftLaneSpacing;
-            const bool bConnected = Output && (FootprintLimit
-                ? ConnectFlow({Output->Connection, nullptr, Source.Floor, Source.OutputAisleY},
-                              {Input.Connection, nullptr, Row.Floor, Row.InputAisleY}, Input.Item, 0)
-                : ConnectRowConveyors(Output->Connection, Input.Connection, ShaftX, Source.Floor != Row.Floor));
+            const bool bConnected = Output &&
+                ConnectFlow({Output->Connection, nullptr, Source.Floor, Source.OutputAisleY},
+                            {Input.Connection, nullptr, Row.Floor, Row.InputAisleY}, Input.Item, 0.0);
             if (!bConnected)
             {
                 OutError = FString::Printf(TEXT("Could not connect the conveyor from row %d to row %d"),
                                            SourceIndex + 1, RowIndex + 1);
                 return false;
             }
-            ++RouteCount;
         }
 
         for (const FItemPort& Output : Row.Outputs)
@@ -1526,58 +1467,40 @@ bool FBuildPlanGenerator::ConnectRows(const TArray<FPreparedRow>& Rows,
 }
 
 bool FBuildPlanGenerator::ConnectRowConveyors(UFGFactoryConnectionComponent* From,
-                                               UFGFactoryConnectionComponent* To, double ShaftX, bool bCrossFloor,
-                                               TOptional<double> FromAisleY, TOptional<double> ToAisleY,
-                                               TOptional<double> InteriorShaftY, bool bShortApproach, int32 InletBeltTier)
+    UFGFactoryConnectionComponent* To, const FVector2D& Shaft, int32 InletBeltTier)
 {
-    if (!bCrossFloor)
-        return SpawnBeltAndConnect(From, To, ShaftX, FromAisleY, ToAisleY, bShortApproach, InletBeltTier);
+    const FVector Start = From->GetComponentLocation();
+    const FVector End = To->GetComponentLocation();
+    const int32 Sections = FMath::Max(1, FMath::CeilToInt(FMath::Abs(End.Z - Start.Z) / LiftSectionHeight));
+    const double Height = (End.Z - Start.Z) / Sections;
+    if (FMath::IsNearlyZero(Height, 1.0))
+        return SpawnBeltAndConnect(From, To, {}, {}, {}, true, InletBeltTier);
 
-    const FVector FromLocation = From->GetComponentLocation();
-    const FVector ToLocation = To->GetComponentLocation();
-    const double ShaftY = InteriorShaftY.Get((FromAisleY.Get(FromLocation.Y) + ToAisleY.Get(ToLocation.Y)) / 2.0);
-    const int32 Sections = FMath::Max(1, FMath::CeilToInt(FMath::Abs(ToLocation.Z - FromLocation.Z) / LiftSectionHeight));
-    const double SectionHeight = (ToLocation.Z - FromLocation.Z) / Sections;
-
-    // Alternate the shafts to give the intermediate belts room to connect consecutive lifts.
-    UFGFactoryConnectionComponent* Previous = From;
-    double LastShaftX = ShaftX;
+    // Alternate two positions so consecutive lift sections can connect without sharing a port location.
+    auto* Previous = From;
     for (int32 Section = 0; Section < Sections; ++Section)
     {
         const bool bFirstPosition = Section % 2 == 0;
-        const bool bLeft = ShaftX < PlatformBounds.Min.X;
-        const bool bStaggerAlongLane = Production || FootprintLimit;
-        const double X = ShaftX + (!bFirstPosition && !bStaggerAlongLane ? (bLeft ? -800.0 : 800.0) : 0.0);
-        const double Y = ShaftY + (!bFirstPosition && bStaggerAlongLane ? ProductionLiftStagger : 0.0);
-        const double InputZ = FromLocation.Z + Section * SectionHeight;
-        const double Facing = bLeft ? 0.0 : 180.0;
-        const double BetweenLifts = bStaggerAlongLane ? (bFirstPosition ? 90.0 : -90.0)
-                                                     : Facing + (bFirstPosition ? 180.0 : 0.0);
-        const double SourceFacing = InteriorShaftY ? (FromLocation.X < ShaftX ? 180.0 : 0.0) : Facing;
-        const double SinkFacing = InteriorShaftY ? (ToLocation.X < ShaftX ? 180.0 : 0.0) : Facing;
-        const double InputYaw = Section == 0 ? SourceFacing : BetweenLifts;
-        const double OutputYaw = Section == Sections - 1 ? SinkFacing : BetweenLifts;
-        AFGBuildableConveyorLift* Lift = SpawnLift(FVector(X, Y, InputZ), InputZ + SectionHeight, InputYaw, OutputYaw);
-        if (!Lift)
+        const FVector Base(Shaft.X, Shaft.Y + (bFirstPosition ? 0.0 : ProductionLiftStagger), Start.Z + Section * Height);
+        const double BetweenLifts = bFirstPosition ? 90.0 : -90.0;
+        const double InputYaw = Section == 0 ? (Start - Base).Rotation().Yaw : BetweenLifts;
+        const double OutputYaw = Section == Sections - 1 ? (End - Base).Rotation().Yaw : BetweenLifts;
+        auto* Lift = SpawnLift(Base, Base.Z + Height, InputYaw, OutputYaw);
+        if (!Lift || !SpawnBeltAndConnect(Previous, Lift->GetConnection0(), {}, {}, {}, true,
+                                          Section == 0 ? InletBeltTier : 0))
             return false;
-        const bool bLeaveAisle = Section == 0 && FromAisleY && !CanRunBeltDirectly(Previous, Lift->GetConnection0());
-        if (!SpawnBeltAndConnect(Previous, Lift->GetConnection0(),
-            bLeaveAisle ? TOptional<double>(X) : TOptional<double>(), bLeaveAisle ? FromAisleY : TOptional<double>(),
-            {}, bShortApproach, Section == 0 ? InletBeltTier : 0))
-            return false;
-        LastShaftX = X;
         Previous = Lift->GetConnection1();
     }
-    const bool bEnterAisle = ToAisleY && !CanRunBeltDirectly(Previous, To);
-    return bEnterAisle ? SpawnBeltAndConnect(Previous, To, LastShaftX, {}, ToAisleY, bShortApproach)
-                       : SpawnBeltAndConnect(Previous, To, {}, {}, {}, bShortApproach);
+    return SpawnBeltAndConnect(Previous, To, {}, {}, {}, true);
 }
 
 TArray<UFGPipeConnectionComponent*> FBuildPlanGenerator::SpawnPipeCross(const FVector& Location, const FRotator& Rotation)
 {
     TSubclassOf<AFGBuildable> Class = Cache->GetBuildableClass<AFGBuildable>(EBuildable::PipeCross);
     const FTransform UnitTransform(Rotation, Location);
-    AFGBuildable* Spawned = World->SpawnActor<AFGBuildable>(Class, UnitTransform);
+    FActorSpawnParameters Parameters;
+    Parameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    AFGBuildable* Spawned = Class ? World->SpawnActor<AFGBuildable>(Class, UnitTransform, Parameters) : nullptr;
     if (!Spawned)
         return {};
     BuildablesForBlueprint.Add(Spawned);
@@ -1587,6 +1510,7 @@ TArray<UFGPipeConnectionComponent*> FBuildPlanGenerator::SpawnPipeCross(const FV
 bool FBuildPlanGenerator::SpawnPipeAndConnect(UFGPipeConnectionComponent* From, UFGPipeConnectionComponent* To)
 {
     if (From && To && !From->GetConnection() && !To->GetConnection() &&
+        !From->GetComponentLocation().ContainsNaN() && !To->GetComponentLocation().ContainsNaN() &&
         !From->GetComponentLocation().Equals(To->GetComponentLocation(), 1.0))
     {
         const auto PipeClass = Cache->GetBuildableClass<AFGBuildablePipeline>(EBuildable::Pipeline);

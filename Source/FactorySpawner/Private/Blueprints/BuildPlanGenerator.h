@@ -60,8 +60,6 @@ class FBuildPlanGenerator
         FIntVector Dimensions = FIntVector::ZeroValue;
         /// 实际包围盒尺寸（厘米）。
         FVector Size = FVector::ZeroVector;
-        /// 受限建筑占地（厘米），跨层管线及其配套设施不计入。
-        TOptional<FVector2D> LimitedFootprint;
         /// 传送带总长（厘米）。
         double BeltLength = 0;
         /// 升降机数量。
@@ -208,8 +206,6 @@ class FBuildPlanGenerator
     bool ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<UFGItemDescriptor> Item, double Rate, int32 BeltTier = 0);
     bool ConnectPipeRoute(UFGPipeConnectionComponent* From, UFGPipeConnectionComponent* To,
                           TSubclassOf<UFGItemDescriptor> Item, double Rate, double& HeadCeiling);
-    bool CanRunBeltDirectly(const UFGFactoryConnectionComponent* From, const UFGFactoryConnectionComponent* To) const;
-    bool CanRunBeltViaAisle(const FVector& Start, const FVector& End, double TrackX, double StartY, double EndY) const;
     TArray<FFlowPort> ExpandFlow(FFlowPort Root, bool bSource, int32 Links, int32 OverflowLinks,
                                   TSubclassOf<UFGItemDescriptor> Item, TConstArrayView<double> Rates = {});
     TArray<FFlowPort> ExpandWeightedBelt(FFlowPort Root, TSubclassOf<UFGItemDescriptor> Item, FIntVector Shares);
@@ -226,9 +222,7 @@ class FBuildPlanGenerator
     bool ConnectRows(const TArray<FPreparedRow>& Rows, FString& OutError);
     bool BuildBiomassSupply(FString& OutError);
     bool ConnectRowConveyors(UFGFactoryConnectionComponent* From, UFGFactoryConnectionComponent* To,
-                             double ShaftX, bool bCrossFloor, TOptional<double> FromAisleY = {},
-                             TOptional<double> ToAisleY = {}, TOptional<double> InteriorShaftY = {},
-                             bool bShortApproach = false, int32 InletBeltTier = 0);
+                             const FVector2D& Shaft, int32 InletBeltTier);
     void RecordRowPort(UFGFactoryConnectionComponent* MachinePort,
                        const TArray<UFGFactoryConnectionComponent*>& ManifoldPorts, EFactoryConnectionDirection Direction,
                        const TArray<FItemAmount>& RecipeItems, TArray<FItemPort>& RowPorts);
@@ -243,7 +237,6 @@ class FBuildPlanGenerator
 
     // Blueprint output
     TArray<AFGBuildable*> BuildablesForBlueprint;
-    TSet<const AFGBuildable*> CrossFloorPipeBuildables;
 
     // Layout state
     TMap<int32, FFloorLayout> Floors;
@@ -280,14 +273,8 @@ class FBuildPlanGenerator
     const FProductionPlan* Production = nullptr;
     FString MaterialSummary;
     UFGPowerConnectionComponent* FirstMachinePole = nullptr;
-    TArray<TArray<FBox2D>> LeftConveyorLanes;
-    TArray<TArray<FBox2D>> RightConveyorLanes;
-    TArray<FBox> MachineClearances;
-    TArray<FBox> InteriorLiftClearances;
     int32 LogisticsJunction = 0;
     TOptional<FVector2D> FootprintLimit;
-    TArray<FBox> PipeShaftClearances;
-    TArray<FBox> PipeJunctionClearances;
     bool bCompact = false;
     bool bNoFoundations = false;
     bool bRowTurned = false;

@@ -56,40 +56,29 @@ bool FBuildPlanGenerator::MeasureBlueprint(bool bSave, FBlueprintMeasurement& Me
     using FactorySpawner::Layout::FoundationSize;
     using FactorySpawner::Layout::FoundationThickness;
     FBox Bounds(ForceInit);
-    FBox LimitedBounds(ForceInit);
     const AFGBuildable* Widest = nullptr;
     const AFGBuildable* Longest = nullptr;
     for (const AFGBuildable* Buildable : BuildablesForBlueprint)
     {
         FBox ActorBounds = Buildable->GetComponentsBoundingBox(true);
         ActorBounds += Buildable->GetActorLocation();
-        Bounds += ActorBounds;
-        if (!FootprintLimit || CrossFloorPipeBuildables.Contains(Buildable))
-            continue;
-        if (!LimitedBounds.IsValid || ActorBounds.Min.X < LimitedBounds.Min.X || ActorBounds.Max.X > LimitedBounds.Max.X)
+        if (!Bounds.IsValid || ActorBounds.Min.X < Bounds.Min.X || ActorBounds.Max.X > Bounds.Max.X)
             Widest = Buildable;
-        if (!LimitedBounds.IsValid || ActorBounds.Min.Y < LimitedBounds.Min.Y || ActorBounds.Max.Y > LimitedBounds.Max.Y)
+        if (!Bounds.IsValid || ActorBounds.Min.Y < Bounds.Min.Y || ActorBounds.Max.Y > Bounds.Max.Y)
             Longest = Buildable;
-        LimitedBounds += ActorBounds;
+        Bounds += ActorBounds;
     }
     const FVector Center = Bounds.GetCenter();
     const double OriginZ = bNoFoundations ? 0.0 : -FoundationThickness;
     Measurement.Origin.SetTranslation(FVector(Center.X, Center.Y, OriginZ));
     const FVector Size = Bounds.GetSize();
-    if (FootprintLimit && LimitedBounds.IsValid)
+    if (FootprintLimit && (Size.X > FootprintLimit->X || Size.Y > FootprintLimit->Y))
     {
-        const FVector LimitedSize = LimitedBounds.GetSize();
-        if (LimitedSize.X > FootprintLimit->X || LimitedSize.Y > FootprintLimit->Y)
-        {
-            const auto* OuterBuildable = LimitedSize.X - FootprintLimit->X >= LimitedSize.Y - FootprintLimit->Y ? Widest : Longest;
-            OutError = FString::Printf(TEXT("Routed layout excluding cross-floor pipe routes is %.2f x %.2f m; maxFootprint is %.0f x %.0f m (outer buildable: %s)."),
-                LimitedSize.X / 100.0, LimitedSize.Y / 100.0, FootprintLimit->X / 100.0, FootprintLimit->Y / 100.0,
-                *OuterBuildable->GetClass()->GetName());
-            return false;
-        }
-        Measurement.LimitedFootprint = FVector2D(LimitedSize.X, LimitedSize.Y);
-        UE_LOG(LogFactorySpawner, Display, TEXT("Footprint excluding cross-floor pipe routes: %.2f x %.2f m; total: %.2f x %.2f x %.2f m"),
-            LimitedSize.X / 100.0, LimitedSize.Y / 100.0, Size.X / 100.0, Size.Y / 100.0, Size.Z / 100.0);
+        const auto* OuterBuildable = Size.X - FootprintLimit->X >= Size.Y - FootprintLimit->Y ? Widest : Longest;
+        OutError = FString::Printf(TEXT("The completed layout including logistics is %.2f x %.2f m; maxFootprint is %.0f x %.0f m (outer buildable: %s)."),
+            Size.X / 100.0, Size.Y / 100.0, FootprintLimit->X / 100.0, FootprintLimit->Y / 100.0,
+            *GetNameSafe(OuterBuildable ? OuterBuildable->GetClass() : nullptr));
+        return false;
     }
     if (Production && Production->MaxHeightMeters.IsSet() &&
         Size.Z > Production->MaxHeightMeters.GetValue() * 100.0)
@@ -245,12 +234,6 @@ const FBuildPlanGenerator::FMeasuredCandidate& FBuildPlanGenerator::SelectMeasur
         const auto Size = Measurement.Size / 100.0;
         FString Dimensions = FString::Printf(TEXT("Footprint %.2f x %.2f m, height %.2f m, %d floors"),
             Size.X, Size.Y, Size.Z, Measurement.FloorCount);
-        if (Measurement.LimitedFootprint)
-        {
-            const auto Footprint = Measurement.LimitedFootprint.GetValue() / 100.0;
-            Dimensions += FString::Printf(TEXT("\nFootprint excluding cross-floor pipe routes: %.2f x %.2f m"),
-                Footprint.X, Footprint.Y);
-        }
         if (!MaterialSummary.IsEmpty())
             MaterialSummary += TEXT("\n");
         MaterialSummary += Dimensions;

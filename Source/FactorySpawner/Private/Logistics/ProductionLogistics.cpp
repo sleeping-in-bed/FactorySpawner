@@ -375,208 +375,92 @@ bool FBuildPlanGenerator::ConnectFlow(FFlowPort From, FFlowPort To, TSubclassOf<
         return false;
     const FVector Start = From.Location();
     const FVector End = To.Location();
-    if (From.Belt)
-    {
-        const bool bCrossFloor = From.Floor != To.Floor;
-        if (!bCrossFloor && CanRunBeltDirectly(From.Belt, To.Belt))
-            return SpawnBeltAndConnect(From.Belt, To.Belt, {}, {}, {}, false, BeltTier);
+    const bool bCrossFloor = From.Floor != To.Floor;
+    if (Start.ContainsNaN() || End.ContainsNaN() || Start.Equals(End, 1.0))
+        return false;
 
-        const double StartY = From.AisleY.Get(Start.Y);
-        const double EndY = To.AisleY.Get(End.Y);
-        const double ShaftY = (StartY + EndY) / 2.0;
-        if (!bCrossFloor && (From.AisleY || To.AisleY))
-        {
-            for (const double TrackX : {(Start.X + End.X) / 2.0, Start.X, End.X})
-                if (CanRunBeltViaAisle(Start, End, TrackX, StartY, EndY))
-                    return SpawnBeltAndConnect(From.Belt, To.Belt, TrackX, From.AisleY, To.AisleY, false, BeltTier);
-            if (bCompact)
-            {
-                const double MinX = FMath::Min(Start.X, End.X);
-                const double MaxX = FMath::Max(Start.X, End.X);
-                // Look beside the connected rows before committing to a route around the whole floor.
-                for (const double Offset : {250.0, 500.0, 750.0})
-                    for (const double TrackX : {MinX - Offset, MaxX + Offset})
-                        if (CanRunBeltViaAisle(Start, End, TrackX, StartY, EndY))
-                            return SpawnBeltAndConnect(From.Belt, To.Belt, TrackX, From.AisleY, To.AisleY, false, BeltTier);
-            }
-        }
+    if (From.Belt && !bCrossFloor)
+        return SpawnBeltAndConnect(From.Belt, To.Belt, {}, {}, {}, true, BeltTier);
 
-        if (bCrossFloor && bCompact && bNoFoundations)
-        {
-            const double Bottom = FMath::Min(Start.Z, End.Z);
-            const double Top = FMath::Max(Start.Z, End.Z);
-            const double Stagger = Top - Bottom > 4000.0 ? ProductionLiftStagger : 0.0;
-            const double MiddleX = (Start.X + End.X) / 2.0;
-            for (const double X : {MiddleX, Start.X, End.X, MiddleX - 250.0, MiddleX + 250.0})
-            {
-                if (X <= PlatformBounds.Min.X + 170.0 || X >= PlatformBounds.Max.X - 170.0)
-                    continue;
-                for (const double Y : {ShaftY, StartY, EndY})
-                {
-                    if (Y <= PlatformBounds.Min.Y || Y >= PlatformBounds.Max.Y)
-                        continue;
-                    // Reserve the full shaft and the stagger used to join consecutive lift sections.
-                    const FBox Shaft(FVector(X - 150.0, Y - 150.0, Bottom - 100.0),
-                                     FVector(X + 150.0, Y + Stagger + 150.0, Top + 100.0));
-                    const auto Overlaps = [&](const FBox& Box) { return Box.Intersect(Shaft); };
-                    if (MachineClearances.ContainsByPredicate(Overlaps) ||
-                        InteriorLiftClearances.ContainsByPredicate(Overlaps) ||
-                        !CanRunBeltViaAisle(Start, FVector(X, Y, Start.Z), X, StartY, Y) ||
-                        !CanRunBeltViaAisle(FVector(X, Y, End.Z), End, X, Y, EndY))
-                        continue;
-                    InteriorLiftClearances.Add(Shaft);
-                    return ConnectRowConveyors(From.Belt, To.Belt, X, true, From.AisleY, To.AisleY, Y, false, BeltTier);
-                }
-            }
-        }
-
-        if (FootprintLimit && bCrossFloor)
-        {
-            // Use several positions along each side before growing the corridor outward.
-            TArray<FBox2D>* BestLane = nullptr;
-            double BestCost = TNumericLimits<double>::Max();
-            FVector2D BestPosition;
-            FBox2D BestSpan(ForceInit);
-            for (const bool bLeft : {true, false})
-            {
-                auto& Lanes = bLeft ? LeftConveyorLanes : RightConveyorLanes;
-                Lanes.SetNum(FMath::Max(Lanes.Num(), 3));
-                for (int32 Lane = 0; Lane < 3; ++Lane)
-                {
-                    const double Offset = 520.0 + Lane * 300.0;
-                    const double X = bLeft ? PlatformBounds.Min.X - Offset : PlatformBounds.Max.X + Offset;
-                    for (double Y = PlatformBounds.Min.Y + 280.0; Y + 380 <= PlatformBounds.Max.Y; Y += 580.0)
-                    {
-                        const FBox2D Span(FVector2D(Y - 130.0, FMath::Min(Start.Z, End.Z) - 130.0),
-                                          FVector2D(Y + 380.0, FMath::Max(Start.Z, End.Z) + 130.0));
-                        if (Lanes[Lane].ContainsByPredicate([&](const FBox2D& Used) { return Used.Intersect(Span); }))
-                            continue;
-                        const double Cost = FMath::Abs(Start.X - X) + FMath::Abs(End.X - X) +
-                                            FMath::Abs(StartY - Y) + FMath::Abs(EndY - Y) + Lane * 450.0;
-                        if (Cost < BestCost)
-                        {
-                            BestCost = Cost;
-                            BestPosition = FVector2D(X, Y);
-                            BestSpan = Span;
-                            BestLane = &Lanes[Lane];
-                        }
-                    }
-                }
-            }
-            if (BestLane)
-            {
-                BestLane->Add(BestSpan);
-                return ConnectRowConveyors(From.Belt, To.Belt, BestPosition.X, true,
-                                           From.AisleY, To.AisleY, BestPosition.Y, false, BeltTier);
-            }
-        }
-
-        const double SideClearance = bCrossFloor ? 130.0 : 100.0;
-        const double LowY = bCrossFloor ? ShaftY : FMath::Min(StartY, EndY);
-        const double HighY = bCrossFloor ? ShaftY + ProductionLiftStagger : FMath::Max(StartY, EndY);
-        // Consecutive lifts share one side corridor and stagger along it.
-        const FBox2D RouteSpan(FVector2D(LowY - SideClearance, FMath::Min(Start.Z, End.Z) - 130.0),
-                              FVector2D(HighY + SideClearance, FMath::Max(Start.Z, End.Z) + 130.0));
-        const auto FindLane = [&](const TArray<TArray<FBox2D>>& Lanes)
-        {
-            const int32 Reusable = Lanes.IndexOfByPredicate([&](const TArray<FBox2D>& Spans)
-            {
-                return !Spans.ContainsByPredicate([&](const FBox2D& Span) { return Span.Intersect(RouteSpan); });
-            });
-            return Reusable == INDEX_NONE ? Lanes.Num() : Reusable;
-        };
-        const int32 LeftLane = FindLane(LeftConveyorLanes);
-        const int32 RightLane = FindLane(RightConveyorLanes);
-        const double LeftX = PlatformBounds.Min.X - 520.0 - LeftLane * 300.0;
-        const double RightX = PlatformBounds.Max.X + 520.0 + RightLane * 300.0;
-        const bool bUseLeft = FMath::Abs(Start.X - LeftX) + FMath::Abs(End.X - LeftX) <=
-                              FMath::Abs(Start.X - RightX) + FMath::Abs(End.X - RightX);
-        auto& Lanes = bUseLeft ? LeftConveyorLanes : RightConveyorLanes;
-        const int32 Lane = bUseLeft ? LeftLane : RightLane;
-        if (Lane == Lanes.Num())
-            Lanes.AddDefaulted();
-        Lanes[Lane].Add(RouteSpan);
-        return ConnectRowConveyors(From.Belt, To.Belt, bUseLeft ? LeftX : RightX, bCrossFloor,
-                                   From.AisleY, To.AisleY, {}, false, BeltTier);
-    }
-
-    // Short producer-to-manifold links inherit head lift from their supply. A rising edge starts
-    // its first pump close enough to the source to be fed without climbing a whole floor first.
+    // Place the first pump close enough to the source to receive fluid before lifting it to the next deck.
     double HeadCeiling = Start.Z + 650.0;
-    if (From.Floor == To.Floor)
-        return ConnectPipeRoute(From.Pipe, To.Pipe, Item, Rate, HeadCeiling);
-
-    const double PreferredY = (Start.Y + End.Y) / 2.0;
-    const double MinY = FootprintLimit ? PlatformBounds.Min.Y : PreferredY;
-    const double MaxY = FootprintLimit ? MinY + FMath::Max(0.0, FootprintLimit->Y - 2000.0) : PreferredY;
-    FVector2D BestShaft;
-    double BestDistance = TNumericLimits<double>::Max();
-    FBox BestSpace(ForceInit);
-    // Keep both horizontal legs short while leaving clearance for the riser and its pump poles.
-    for (const double Side : {-1.0, 1.0})
+    const FVector2D StartXY(Start), EndXY(End);
+    const FVector2D Middle = (StartXY + EndXY) / 2.0;
+    const bool bBelt = From.Belt != nullptr;
+    if (!bBelt)
     {
-        // A capped layout reserves its riser corridor on the left.
-        if (FootprintLimit && Side > 0.0)
-            break;
-        const double EdgeX = Side < 0.0 ? PlatformBounds.Min.X : PlatformBounds.Max.X;
-        for (int32 Lane = 0; ; ++Lane)
+        const FVector Direction = (End - Start).GetSafeNormal();
+        const bool bAligned = FVector::DotProduct(From.Pipe->GetConnectorNormal(), Direction) >= 0.7 &&
+                              FVector::DotProduct(To.Pipe->GetConnectorNormal(), -Direction) >= 0.7;
+        if (!bCrossFloor || FMath::Abs(Start.Z - End.Z) < 400.0 ||
+            FVector2D::Distance(StartXY, EndXY) <= 230.0 || bAligned)
+            return ConnectPipeRoute(From.Pipe, To.Pipe, Item, Rate, HeadCeiling);
+    }
+
+    const double Approach = bBelt ? 300.0 : 360.0;
+    const FVector2D FromNormal(bBelt ? From.Belt->GetConnectorNormal() : From.Pipe->GetConnectorNormal());
+    const FVector2D ToNormal(bBelt ? To.Belt->GetConnectorNormal() : To.Pipe->GetConnectorNormal());
+    // Test connector approaches and nearby vertical paths without moving the machines or cutting foundations.
+    const FVector2D Candidates[] = {
+        Middle, StartXY + FromNormal * Approach, EndXY + ToNormal * Approach,
+        FVector2D(Start.X, End.Y), FVector2D(End.X, Start.Y),
+        Middle + FVector2D(0.0, Approach), Middle - FVector2D(0.0, Approach),
+        Middle + FVector2D(Approach, 0.0), Middle - FVector2D(Approach, 0.0),
+        FVector2D(PlatformBounds.Min.X - 520.0, Middle.Y), FVector2D(PlatformBounds.Max.X + 520.0, Middle.Y)
+    };
+    double BestLength = TNumericLimits<double>::Max();
+    double BestArea = TNumericLimits<double>::Max();
+    TOptional<FVector2D> Shaft;
+    for (const FVector2D& Point : Candidates)
+    {
+        const double StartRun = FVector2D::Distance(StartXY, Point);
+        const double EndRun = FVector2D::Distance(Point, EndXY);
+        if (StartRun < Approach - 1.0 || EndRun < Approach - 1.0)
+            continue;
+        FBox2D Bounds = PlatformBounds;
+        Bounds += Point - FVector2D(150.0, 150.0);
+        Bounds += Point + FVector2D(150.0, bBelt && FMath::Abs(End.Z - Start.Z) > 4000.0 ? 700.0 : 450.0);
+        const FVector2D Size = Bounds.GetSize();
+        if (FootprintLimit && (Size.X > FootprintLimit->X || Size.Y > FootprintLimit->Y))
+            continue;
+        const double Turn = (2.0 - FVector2D::DotProduct((Point - StartXY).GetSafeNormal(), FromNormal) -
+                              FVector2D::DotProduct((Point - EndXY).GetSafeNormal(), ToNormal)) * 100.0;
+        const double Length = StartRun + EndRun + FMath::Abs(End.Z - Start.Z) + Turn;
+        const double Area = Size.X * Size.Y;
+        if (Length < BestLength - 5.0 || (FMath::IsNearlyEqual(Length, BestLength, 5.0) && Area < BestArea))
         {
-            const double X = EdgeX + Side * (1400.0 + 450.0 * Lane);
-            const double HorizontalDistance = FMath::Abs(X - Start.X) + FMath::Abs(X - End.X);
-            const bool bBeyondEndpoints = Side * (X - Start.X) >= 0.0 && Side * (X - End.X) >= 0.0;
-            if (bBeyondEndpoints && HorizontalDistance >= BestDistance)
-                break;
-            for (double Y = MinY; Y <= MaxY; Y += 650.0)
-            {
-                const FBox Space(FVector(X - 160.0, Y - 140.0, FMath::Min(Start.Z, End.Z) - 150.0),
-                                 FVector(X + 160.0, Y + 450.0, FMath::Max(Start.Z, End.Z) + 150.0));
-                if (PipeShaftClearances.ContainsByPredicate([&](const FBox& Used) { return Used.Intersect(Space); }))
-                    continue;
-                const FVector2D Shaft(X, Y);
-                const double Distance = FVector2D::Distance(Shaft, FVector2D(Start)) +
-                                        FVector2D::Distance(Shaft, FVector2D(End));
-                if (Distance < BestDistance)
-                {
-                    BestDistance = Distance;
-                    BestShaft = FVector2D(X, Y);
-                    BestSpace = Space;
-                }
-                if (FootprintLimit)
-                    break;
-            }
-            if (FootprintLimit && BestSpace.IsValid)
-                break;
+            BestLength = Length;
+            BestArea = Area;
+            Shaft = Point;
         }
     }
-    PipeShaftClearances.Add(BestSpace);
-    const FVector TowardFactory = BestShaft.X < PlatformBounds.Min.X ? FVector::ForwardVector : -FVector::ForwardVector;
-    const FRotator CrossRotation = FRotationMatrix::MakeFromXY(FVector::UpVector, FVector::ForwardVector).Rotator();
-    const auto TakePort = [](TArray<UFGPipeConnectionComponent*>& Ports, const FVector& Facing)
-    {
-        Ports.Sort([&](const UFGPipeConnectionComponent& A, const UFGPipeConnectionComponent& B)
-        {
-            return FVector::DotProduct(A.GetConnectorNormal(), Facing) < FVector::DotProduct(B.GetConnectorNormal(), Facing);
-        });
-        return Ports.Pop();
-    };
-    const int32 FirstRouteBuildable = BuildablesForBlueprint.Num();
-    auto Entry = SpawnPipeCross(FVector(BestShaft, Start.Z), CrossRotation);
-    auto Exit = SpawnPipeCross(FVector(BestShaft, End.Z), CrossRotation);
-    if (Entry.Num() != 4 || Exit.Num() != 4)
-        return false;
-    const FVector AlongShaft = End.Z > Start.Z ? FVector::UpVector : FVector::DownVector;
-    auto* RiseIn = TakePort(Entry, AlongShaft);
-    auto* RiseOut = TakePort(Exit, -AlongShaft);
-    if (!ConnectPipeRoute(From.Pipe, TakePort(Entry, TowardFactory), Item, 0.0, HeadCeiling) ||
-        !ConnectPipeRoute(RiseIn, RiseOut, Item, 0.0, HeadCeiling) ||
-        !ConnectPipeRoute(TakePort(Exit, TowardFactory), To.Pipe, Item, Rate, HeadCeiling))
-        return false;
+    if (!Shaft)
+        return !bBelt && ConnectPipeRoute(From.Pipe, To.Pipe, Item, Rate, HeadCeiling);
+    if (bBelt)
+        return ConnectRowConveyors(From.Belt, To.Belt, *Shaft, BeltTier);
 
-    // The route owns the pipes, junctions, and pump power hardware built by these calls.
-    if (FootprintLimit)
-        for (int32 Index = FirstRouteBuildable; Index < BuildablesForBlueprint.Num(); ++Index)
-            CrossFloorPipeBuildables.Add(BuildablesForBlueprint[Index]);
-    return true;
+    const auto Junction = [&](double Z, const FVector2D& Endpoint, const FVector& Vertical)
+    {
+        const FVector Horizontal((Endpoint - *Shaft).GetSafeNormal(), 0.0);
+        auto Ports = SpawnPipeCross(FVector(*Shaft, Z), FRotationMatrix::MakeFromXY(FVector::UpVector, Horizontal).Rotator());
+        TPair<UFGPipeConnectionComponent*, UFGPipeConnectionComponent*> Result(nullptr, nullptr);
+        for (auto* Port : Ports)
+        {
+            const FVector Normal = Port->GetConnectorNormal();
+            if (FVector::DotProduct(Normal, Horizontal) > 0.9)
+                Result.Key = Port;
+            if (FVector::DotProduct(Normal, Vertical) > 0.9)
+                Result.Value = Port;
+        }
+        return Result;
+    };
+    const FVector Rise = End.Z > Start.Z ? FVector::UpVector : FVector::DownVector;
+    const auto Entry = Junction(Start.Z, StartXY, Rise);
+    const auto Exit = Junction(End.Z, EndXY, -Rise);
+    return Entry.Key && Entry.Value && Exit.Key && Exit.Value &&
+        ConnectPipeRoute(From.Pipe, Entry.Key, Item, 0.0, HeadCeiling) &&
+        ConnectPipeRoute(Entry.Value, Exit.Value, Item, 0.0, HeadCeiling) &&
+        ConnectPipeRoute(Exit.Key, To.Pipe, Item, Rate, HeadCeiling);
 }
 
 bool FBuildPlanGenerator::ConnectPipeRoute(UFGPipeConnectionComponent* From, UFGPipeConnectionComponent* To,
@@ -614,7 +498,9 @@ bool FBuildPlanGenerator::ConnectPipeRoute(UFGPipeConnectionComponent* From, UFG
     {
         const auto Class = Cache->GetBuildableClass<AFGBuildablePipelinePump>(Type);
         const FTransform Transform((End - Start).Rotation(), FMath::Lerp(Start, End, At));
-        auto* Device = Class ? World->SpawnActor<AFGBuildablePipelinePump>(Class, Transform) : nullptr;
+        FActorSpawnParameters Parameters;
+        Parameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        auto* Device = Class ? World->SpawnActor<AFGBuildablePipelinePump>(Class, Transform, Parameters) : nullptr;
         if (!Device)
             return false;
         BuildablesForBlueprint.Add(Device);
@@ -817,44 +703,30 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
             Position.X -= 250.0;
             Position.Y = Root.AisleY.Get(Position.Y) + 100.0 * ((LogisticsJunction++ % 3) - 1);
         }
-        else if (FootprintLimit)
+        else
         {
-            // Branches use the side corridors without extending the footprint past either end of the factory.
-            double BestCost = TNumericLimits<double>::Max();
-            FBox Best(ForceInit);
-            for (const double X : {PlatformBounds.Min.X - 450.0, PlatformBounds.Max.X + 400.0,
-                                   PlatformBounds.Min.X - 750.0, PlatformBounds.Max.X + 1000.0})
+            // Keep only enough distance to form a pipe between the connectors.
+            const FVector2D Normal(Root.Pipe->GetConnectorNormal());
+            FVector2D Direction = Normal.IsNearlyZero() ? FVector2D(0.0, 1.0) : Normal.GetSafeNormal();
+            if (FootprintLimit)
             {
-                for (double Y = PlatformBounds.Min.Y + 220.0; Y + 220.0 <= PlatformBounds.Max.Y; Y += 400.0)
+                const FBox2D Interior = PlatformBounds.ExpandBy(-150.0);
+                const FVector2D Origin(Position);
+                double BestCost = TNumericLimits<double>::Max();
+                for (const auto& Heading : {Direction, -Direction, FVector2D(-Direction.Y, Direction.X),
+                                            FVector2D(Direction.Y, -Direction.X)})
                 {
-                    const FBox Space(FVector(X - 145.0, Y - 145.0, Position.Z - 140.0),
-                                     FVector(X + 145.0, Y + 145.0, Position.Z + 140.0));
-                    if (PipeJunctionClearances.ContainsByPredicate([&](const FBox& Used) { return Used.Intersect(Space); }))
-                        continue;
-                    if (FMath::IsNearlyEqual(Position.Z, Floors.FindChecked(GroundFloor).DeckZ + 175.0, 175.0) &&
-                        ExternalPortBounds.Intersect(FBox2D(FVector2D(Space.Min), FVector2D(Space.Max))))
-                        continue;
-                    const double Cost = FMath::Abs(X - Position.X) + FMath::Abs(Y - Position.Y);
+                    const FVector2D Point = Origin + Heading * 430.0;
+                    const double Outside = FVector2D::Distance(Point, Interior.GetClosestPointTo(Point));
+                    const double Cost = 2.0 * Outside - 50.0 * FVector2D::DotProduct(Heading, Normal);
                     if (Cost < BestCost)
                     {
                         BestCost = Cost;
-                        Best = Space;
+                        Direction = Heading;
                     }
                 }
             }
-            if (!Best.IsValid)
-                return {};
-            Position = Best.GetCenter();
-            PipeJunctionClearances.Add(Best);
-        }
-        else
-        {
-            // Keep a riser's manifold on its side of the factory.
-            if (Position.X > PlatformBounds.GetCenter().X)
-                Position.X = FMath::Max(Position.X + 500.0, PlatformBounds.Max.X + 600.0);
-            else
-                Position.X = FMath::Min(Position.X - 500.0, PlatformBounds.Min.X - 600.0);
-            Position.Y += 400.0 * ((LogisticsJunction++ % 5) + 1);
+            Position += FVector(Direction * 430.0, 0.0);
         }
         FFlowPort Trunk;
         FFlowPort First;
@@ -1390,47 +1262,33 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 }
                 if (BranchDeck > Source.Port.Floor)
                 {
-                    // Lift the stream once before splitting it. Top feed keeps lower takeoffs from
-                    // drawing water before the riser reaches the highest consumer deck.
-                    const double Z = Floors.FindChecked(BranchDeck).DeckZ + 175.0;
-                    TOptional<FBox> Location;
-                    double BestDistance = TNumericLimits<double>::Max();
-                    for (const double X : {PlatformBounds.Min.X - 450.0, PlatformBounds.Max.X + 400.0,
-                                           PlatformBounds.Min.X - 750.0, PlatformBounds.Max.X + 1000.0})
-                        for (double Y = PlatformBounds.Min.Y + 220.0; Y + 220.0 <= PlatformBounds.Max.Y; Y += 400.0)
-                        {
-                            const FBox Slot(FVector(X - 145.0, Y - 145.0, Z - 140.0),
-                                            FVector(X + 145.0, Y + 145.0, Z + 140.0));
-                            const double Distance = FMath::Abs(Source.Port.Location().X - X) +
-                                                    FMath::Abs(Source.Port.Location().Y - Y);
-                            if (Distance >= BestDistance ||
-                                PipeJunctionClearances.ContainsByPredicate([&](const FBox& Used) { return Used.Intersect(Slot); }))
-                                continue;
-                            Location = Slot;
-                            BestDistance = Distance;
-                        }
-                    if (Location)
+                    // Feed all takeoffs from their common branch deck, with water entering above lower takeoffs.
+                    FVector2D Center(0.0, 0.0);
+                    int32 Count = 0;
+                    for (const int32 Edge : Source.Edges)
                     {
-                        PipeJunctionClearances.Add(*Location);
-                        const auto Junction = SpawnPipeCross(Location->GetCenter());
-                        if (Junction.Num() < 2)
+                        const auto& Port = Sinks[Edges[Edge].Sink].Port;
+                        if (Port.Floor == BranchDeck)
                         {
-                            OutError = FString::Printf(TEXT("Cannot create a shared riser for %s."), *ItemName);
-                            return false;
+                            Center += FVector2D(Port.Location());
+                            ++Count;
                         }
-                        CrossFloorPipeBuildables.Add(CastChecked<AFGBuildable>(Junction[0]->GetOwner()));
-                        if (!ConnectFlow(Source.Port, {nullptr, Junction[0], BranchDeck}, Item, 0.0))
-                        {
-                            OutError = FString::Printf(TEXT("Cannot connect a shared riser for %s."), *ItemName);
-                            return false;
-                        }
-                        BranchRoot = {nullptr, Junction[1], BranchDeck};
-                        if (bFeedWaterFromTop)
-                            UE_LOG(LogFactorySpawner, Display, TEXT("Water feed rises to deck %d before %d descending branches."),
-                                BranchDeck, Source.Edges.Num());
-                        UE_LOG(LogFactorySpawner, Verbose, TEXT("Shared fluid rise for %s: deck %d to %d before %d branches"),
-                               *ItemName, Source.Port.Floor, BranchDeck, Source.Edges.Num());
                     }
+                    Center /= Count;
+                    const FVector Location(Center, Floors.FindChecked(BranchDeck).DeckZ + 175.0);
+                    const auto Junction = SpawnPipeCross(Location);
+                    if (Junction.Num() < 2 ||
+                        !ConnectFlow(Source.Port, {nullptr, Junction[0], BranchDeck}, Item, 0.0))
+                    {
+                        OutError = FString::Printf(TEXT("Cannot connect a shared riser for %s."), *ItemName);
+                        return false;
+                    }
+                    BranchRoot = {nullptr, Junction[1], BranchDeck};
+                    if (bFeedWaterFromTop)
+                        UE_LOG(LogFactorySpawner, Display, TEXT("Water feed rises to deck %d before %d descending branches."),
+                            BranchDeck, Source.Edges.Num());
+                    UE_LOG(LogFactorySpawner, Verbose, TEXT("Shared fluid rise for %s: deck %d to %d before %d branches"),
+                           *ItemName, Source.Port.Floor, BranchDeck, Source.Edges.Num());
                 }
             }
             const auto Ports = ExpandFlow(BranchRoot, true, Source.Edges.Num(), Overflow, Item, Rates);
