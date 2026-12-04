@@ -179,6 +179,7 @@ ctest --test-dir /tmp/factoryspawner-production-tests --output-on-failure
 | `burnFuel`、`burnResidualFuel` | 用厂内产出的普通燃料发电，或把剩余重油残渣炼成燃料后发电。两项选一，需要已解锁的发电设备。 |
 | `sink PolymerResin` | 满足厂内用料后，将该物品的净产出全部送入 AWESOME 回收器。可指定多种物品，也可与目标产量组合，例如 `Fabric=800, sink Fabric`。 |
 | `sink HeavyOilResidue as PetroleumCoke` | 将剩余重油残渣转成石油焦再回收，需要已解锁的石油焦配方和回收器。 |
+| `sink PolymerResin as Fabric` | 用聚酯织物配方和水消耗剩余聚合树脂，再将制成的纤维织物送入 AWESOME 回收器。超市中各产线就地制布，可共用回收器。 |
 | `supermarket` | 启用超市蓝图，按成品分产线，集中入库存放。 |
 | `storage standard` / `storage industrial` | 选择超市的集装箱，默认工业级。 |
 | `supply OreIron=270` | 在超市模式下，为外接铁矿指定每分钟 270 个的计划供料量。 |

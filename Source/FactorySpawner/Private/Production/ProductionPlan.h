@@ -49,6 +49,7 @@ struct FProductionRequest
     bool bBurnFuel = false;
     bool bBurnResidualFuel = false;
     bool bSinkResidueAsCoke = false;
+    bool bSinkResinAsFabric = false;
     bool bAllowLockedRecipes = false;
     bool bRecommendedAlts = false;
     bool bPureAlts = false;

@@ -250,9 +250,18 @@ bool ParseProductionRequest(const FString& Command, FProductionRequest& Out, FSt
                 }
                 Out.bSinkResidueAsCoke = true;
             }
+            else if (Group.Equals(TEXT("PolymerResin as Fabric"), ESearchCase::IgnoreCase))
+            {
+                if (Out.bSinkResinAsFabric)
+                {
+                    Error = TEXT("Specify sink PolymerResin as Fabric once.");
+                    return false;
+                }
+                Out.bSinkResinAsFabric = true;
+            }
             else if (Group.Contains(TEXT(" as ")) || Group.IsEmpty() || Out.SinkByproducts.Contains(Group))
             {
-                Error = TEXT("Use sink Item once per material or sink HeavyOilResidue as PetroleumCoke.");
+                Error = TEXT("Use sink Item once per material, sink HeavyOilResidue as PetroleumCoke, or sink PolymerResin as Fabric.");
                 return false;
             }
             else
@@ -570,6 +579,29 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
         Error = TEXT("Choose a single treatment for surplus heavy oil residue and its coke: sink, export, or burnResidualFuel.");
         return false;
     }
+    const FString Resin = TEXT("Desc_PolymerResin_C");
+    const FString Fabric = TEXT("Desc_Fabric_C");
+    const FString Water = TEXT("Desc_Water_C");
+    int32 FabricRecipeIndex = INDEX_NONE;
+    if (Request.bSinkResinAsFabric)
+    {
+        if (Resolved.SinkByproducts.Contains(Resin) || Resolved.ExportByproducts.Contains(Resin) ||
+            Resolved.ExportByproducts.Contains(Fabric))
+        {
+            Error = TEXT("Choose a single treatment for surplus polymer resin and its fabric.");
+            return false;
+        }
+        FabricRecipeIndex = Recipes.IndexOfByPredicate([&](const FProductionRecipe& Recipe)
+        {
+            return Recipe.Id == TEXT("Recipe_Alternate_PolyesterFabric_C") && RateOf(Recipe.Inputs, Resin) > Epsilon &&
+                RateOf(Recipe.Inputs, Water) > Epsilon && RateOf(Recipe.Outputs, Fabric) > Epsilon;
+        });
+        if (FabricRecipeIndex == INDEX_NONE)
+        {
+            Error = TEXT("Unlock Polyester Fabric to sink surplus polymer resin.");
+            return false;
+        }
+    }
     auto* SinkSubsystem = AFGResourceSinkSubsystem::Get(World);
     for (const FString& Item : Resolved.SinkByproducts)
     {
@@ -614,9 +646,10 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     Resolved.Targets.GetKeys(TargetIds);
     TargetIds.Sort();
 
+    double ResinConverted = 0.0;
     TArray<FProductionOrder> Orders;
     const auto RouteDiscardedProducts = [&](const FProductionRequest& LineRequest, TArray<FProductionOrder>& LineOrders,
-                                             TMap<FString, double>& Outputs, int32 Line)
+                                             TMap<FString, double>& Imports, TMap<FString, double>& Outputs, int32 Line)
     {
         double CokeRate = 0;
         if (Request.bSinkResidueAsCoke)
@@ -646,6 +679,22 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
                 Plan.ResidueToCoke += ResidueRate;
                 CokeRate = Potential * RateOf(Recipe.Outputs, Coke);
             }
+        }
+        const double KeptResin = LineRequest.Targets.FindRef(Resin);
+        const double SurplusResin = Outputs.FindRef(Resin) - KeptResin;
+        if (FabricRecipeIndex != INDEX_NONE && SurplusResin > Epsilon)
+        {
+            if (KeptResin > Epsilon)
+                Outputs.FindChecked(Resin) = KeptResin;
+            else
+                Outputs.Remove(Resin);
+            const auto& Recipe = Recipes[FabricRecipeIndex];
+            const double Potential = SurplusResin / RateOf(Recipe.Inputs, Resin);
+            const int32* Floor = Resolved.Floors.Find(Recipe.Id);
+            LineOrders.Add({FabricRecipeIndex, Potential, Floor ? *Floor : 1, Line});
+            Imports.FindOrAdd(Water) += Potential * RateOf(Recipe.Inputs, Water);
+            Plan.SunkByproducts.FindOrAdd(Fabric) += Potential * RateOf(Recipe.Outputs, Fabric);
+            ResinConverted += SurplusResin;
         }
         auto Materials = Resolved.SinkByproducts.Array();
         if (CokeRate > Epsilon)
@@ -681,7 +730,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             auto& Line = Plan.SupermarketLines.Add_GetRef({Id, Target});
             if (!SolveProduction(Recipes, RawResources, LineRequest, LineOrders, Line.Imports, Outputs, Error))
                 return false;
-            if (!RouteDiscardedProducts(LineRequest, LineOrders, Outputs, Plan.SupermarketLines.Num() - 1))
+            if (!RouteDiscardedProducts(LineRequest, LineOrders, Line.Imports, Outputs, Plan.SupermarketLines.Num() - 1))
                 return false;
             for (auto& Order : LineOrders)
             {
@@ -722,8 +771,14 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
     }
     else if (!SolveProduction(Recipes, RawResources, Resolved, Orders, Plan.Imports, Plan.Exports, Error))
         return false;
-    else if (!RouteDiscardedProducts(Resolved, Orders, Plan.Exports, INDEX_NONE))
+    else if (!RouteDiscardedProducts(Resolved, Orders, Plan.Imports, Plan.Exports, INDEX_NONE))
         return false;
+
+    if (Request.bSinkResinAsFabric && ResinConverted <= Epsilon)
+    {
+        Error = TEXT("sink PolymerResin as Fabric requires surplus polymer resin.");
+        return false;
+    }
 
     if (Request.bSinkResidueAsCoke && Plan.ResidueToCoke <= Epsilon)
     {
