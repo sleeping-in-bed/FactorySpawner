@@ -6,6 +6,7 @@
 #include "Buildables/FGBuildableManufacturer.h"
 #include "Buildables/FGBuildableManufacturerVariablePower.h"
 #include "Buildables/FGBuildablePipelinePump.h"
+#include "Buildables/FGBuildablePowerStorage.h"
 #include "FGFactoryConnectionComponent.h"
 #include "FGRecipe.h"
 #include "Internationalization/Culture.h"
@@ -89,6 +90,8 @@ FString FBuildPlanGenerator::DescribeBlueprint(const TArray<FPreparedRow>& Rows,
     double EstimatedPower = Production ? Production->PeakPowerMW : 0.0;
     double RatedGeneration = 0.0;
     int32 UnspecifiedMachines = 0;
+    int32 PowerStorageCount = 0;
+    double StorageCapacityMWh = 0.0;
     TSet<FString> ReferenceFuels;
     TSet<TSubclassOf<UFGRecipe>> InstalledRecipes;
 
@@ -152,7 +155,12 @@ FString FBuildPlanGenerator::DescribeBlueprint(const TArray<FPreparedRow>& Rows,
     TMap<UClass*, TSubclassOf<UFGItemDescriptor>> FuelByGenerator;
     for (const auto* Buildable : BuildablesForBlueprint)
     {
-        if (const auto* Pump = Cast<AFGBuildablePipelinePump>(Buildable); Pump && Pump->RunsOnPower())
+        if (const auto* Battery = Cast<AFGBuildablePowerStorage>(Buildable))
+        {
+            ++PowerStorageCount;
+            StorageCapacityMWh += Battery->GetPowerStoreCapacity();
+        }
+        else if (const auto* Pump = Cast<AFGBuildablePipelinePump>(Buildable); Pump && Pump->RunsOnPower())
         {
             EstimatedPower += Pump->GetDefaultProducingPowerConsumption();
         }
@@ -222,6 +230,15 @@ FString FBuildPlanGenerator::DescribeBlueprint(const TArray<FPreparedRow>& Rows,
     if (!Description.IsEmpty())
         Description += TEXT("\n\n");
     Description += Marker;
+    if (PowerStorageCount > 0)
+    {
+        const FString Capacity = FormatQuantity(StorageCapacityMWh);
+        Description += bChinese
+            ? FString::Printf(TEXT("\n蓄电池 %d 台\n总储能 %s MWh\n从底层外侧电线杆接入电网。"), PowerStorageCount, *Capacity)
+            : FString::Printf(TEXT("\nPower Storage: %d units\nStorage capacity: %s MWh\nConnect the exterior pole on the ground floor to the grid."),
+                              PowerStorageCount, *Capacity);
+        return Description;
+    }
     if (bSupermarket)
     {
         Description += (bChinese ? TEXT("\n满载原料需求 ") : TEXT("\nFull-load inputs ")) + FormatMaterials(Inputs, bChinese);

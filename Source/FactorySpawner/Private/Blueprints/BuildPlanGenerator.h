@@ -155,6 +155,7 @@ class FBuildPlanGenerator
                           const FBlueprintMeasurement* Expected);
     bool SaveBlueprint(const FString& BlueprintName, const TArray<FPreparedRow>& Rows,
                        const FBlueprintMeasurement& Measurement, FString& OutError);
+    bool BuildPowerStorageGrid(const FIntVector& Grid, FString& OutError);
     bool PlanBiomassSupply(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, FString& OutError);
     bool PlanGeneratorPipes(const FFactoryCommand& Command, const TArray<FPreparedRow>& Rows, FString& OutError);
     bool BuildGeneratorPipes(FString& OutError);

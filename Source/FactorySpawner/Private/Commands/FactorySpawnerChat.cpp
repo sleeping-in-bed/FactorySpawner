@@ -65,7 +65,8 @@ AFactorySpawnerChat::AFactorySpawnerChat()
                                   "[beltTier N], [floorHeight metres], [fuel FuelName], [noFoundations] or /FactorySpawner plan|build Item=rate, "
                                   "[compact], [vertical], [maxHeight metres], [noFoundations], [noSigns], "
                                   "[minMaterials [Item]]. "
-                                  "Either form accepts , name Blueprint Name and , icon IronPlate. "
+                                  "Use /FactorySpawner powerStorage 8x8x8 for a battery grid. "
+                                  "These forms accept , name Blueprint Name and , icon IronPlate. "
                                   "Use /FactorySpawner setIcon IronPlate, name Blueprint Name to edit an existing icon, "
                                   "or /FactorySpawner run File.txt for a command file."));
 }
@@ -215,29 +216,30 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
     }
 
 
-    // Determine belt tier to use
     int32 BeltTier = 1;
-    const TOptional<int32>& RequestedTier = bProduction ? Request.BeltTier : Command.BeltTier;
-    if (RequestedTier.IsSet())
+    int32 PipelineTier = 1;
+    if (!Command.PowerStorageGrid)
     {
-        // Use explicitly provided belt tier from inline parameter
-        BeltTier = RequestedTier.GetValue();
+        // 按命令和已解锁等级选择传送带与管道。
+        const TOptional<int32>& RequestedTier = bProduction ? Request.BeltTier : Command.BeltTier;
+        if (RequestedTier.IsSet())
+        {
+            BeltTier = RequestedTier.GetValue();
+        }
+        else
+        {
+            BeltTier = BuildableCache->GetHighestUnlockedBeltTier(World);
+        }
+
+        BuildableCache->SetBeltClass(BeltTier);
+        BuildableCache->SetLiftClass(BeltTier);
+
+        PipelineTier = BuildableCache->GetHighestUnlockedPipelineTier(World);
+        BuildableCache->SetPipelineClass(PipelineTier);
+
+        Reply(FString::Printf(TEXT("Using Belt Tier: Mk%d, Pipeline Tier: Mk%d"), BeltTier, PipelineTier),
+                                FLinearColor::Gray);
     }
-    else
-    {
-        // Auto-detect highest unlocked belt tier
-        BeltTier = BuildableCache->GetHighestUnlockedBeltTier(World);
-    }
-
-    BuildableCache->SetBeltClass(BeltTier);
-    BuildableCache->SetLiftClass(BeltTier);
-
-    // Auto-detect pipeline tier
-    int32 PipelineTier = BuildableCache->GetHighestUnlockedPipelineTier(World);
-    BuildableCache->SetPipelineClass(PipelineTier);
-
-    Reply(FString::Printf(TEXT("Using Belt Tier: Mk%d, Pipeline Tier: Mk%d"), BeltTier, PipelineTier),
-                            FLinearColor::Gray);
 
     FProductionPlan Plan;
     if (bProduction)
@@ -251,13 +253,24 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
         UE_LOG(LogFactorySpawner, Display, TEXT("%s"), *Result.Summary);
         Reply(Result.Summary, FLinearColor::Gray);
     }
+    else if (Command.PowerStorageGrid)
+    {
+        const FIntVector& Grid = *Command.PowerStorageGrid;
+        Result.Summary = FString::Printf(TEXT("%d Power Storage units (%d x %d x %d), connected to one external pole"),
+                                         Grid.X * Grid.Y * Grid.Z, Grid.X, Grid.Y, Grid.Z);
+    }
 
     Command.BeltTier = BeltTier;
     Command.BlueprintName = MoveTemp(CustomName);
     if (Command.BlueprintName.IsEmpty())
     {
         FString BlueprintLabel = Plan.ProductLabel;
-        if (!bProduction)
+        if (Command.PowerStorageGrid)
+        {
+            const FIntVector& Grid = *Command.PowerStorageGrid;
+            BlueprintLabel = FString::Printf(TEXT("Power Storage %dx%dx%d"), Grid.X, Grid.Y, Grid.Z);
+        }
+        else if (!bProduction)
         {
             TArray<FString> Labels;
             for (const FFactoryCommandToken& Row : Command.Rows)
@@ -303,8 +316,15 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
     Result.Path = FPaths::ConvertRelativePathToFull(
         FPaths::Combine(Blueprints->GetSessionBlueprintPath(), Result.Name + TEXT(".sbp")));
 
-    UE_LOG(LogFactorySpawner, Display, TEXT("Blueprint generated: %s (%d rows)"),
-           *Command.BlueprintName, Generator.GetBuiltRowCount());
+    if (Command.PowerStorageGrid)
+    {
+        UE_LOG(LogFactorySpawner, Display, TEXT("Blueprint generated: %s. %s"), *Result.Name, *Result.Summary);
+    }
+    else
+    {
+        UE_LOG(LogFactorySpawner, Display, TEXT("Blueprint generated: %s (%d rows)"),
+               *Command.BlueprintName, Generator.GetBuiltRowCount());
+    }
     Reply(FString::Printf(TEXT("Blueprint generated: %s"), *Command.BlueprintName), FLinearColor::Green);
     return EExecutionStatus::COMPLETED;
 }

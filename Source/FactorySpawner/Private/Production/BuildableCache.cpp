@@ -53,6 +53,8 @@ namespace
                              "Build_ConveyorAttachmentMerger.Build_ConveyorAttachmentMerger_C"},
         {EBuildable::PowerPole,
          "/Game/FactoryGame/Buildable/Factory/PowerPoleMk1/Build_PowerPoleMk1.Build_PowerPoleMk1_C"},
+        {EBuildable::PowerStorage,
+         "/Game/FactoryGame/Buildable/Factory/PowerStorage/Build_PowerStorageMk1.Build_PowerStorageMk1_C"},
         {EBuildable::Foundation, "/Game/FactoryGame/Buildable/Building/Foundation/"
                                   "Build_Foundation_8x1_01.Build_Foundation_8x1_01_C"},
         {EBuildable::PowerLine, "/Game/FactoryGame/Buildable/Factory/PowerLine/Build_PowerLine.Build_PowerLine_C"},

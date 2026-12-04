@@ -215,7 +215,7 @@ bool FBuildPlanGenerator::Generate(const FFactoryCommand& Command, FString& OutE
                                    bool bSave)
 {
     const int32 RowCount = Plan ? Plan->Rows.Num() : Command.Rows.Num();
-    if (!AFGBlueprintSubsystem::Get(World) || RowCount == 0)
+    if (!AFGBlueprintSubsystem::Get(World) || (RowCount == 0 && !Command.PowerStorageGrid))
     {
         OutError = TEXT("Blueprint subsystem or machine rows are unavailable");
         return false;
@@ -230,6 +230,11 @@ bool FBuildPlanGenerator::Generate(const FFactoryCommand& Command, FString& OutE
     bCompact = Command.bCompact || (Production && Production->MaxHeightMeters.IsSet());
     bNoFoundations = Command.bNoFoundations;
     FloorHeight = Command.FloorHeightMeters * 100.0;
+    if (Command.PowerStorageGrid)
+    {
+        FBlueprintMeasurement Measurement;
+        return GenerateBlueprint(Command, {}, bSave, Measurement, OutError);
+    }
     bUseMk2Pump = Cache->HasPipelinePumpMk2(World);
     TArray<FPreparedRow> Rows;
     Rows.SetNum(RowCount);
@@ -382,15 +387,18 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         }
     };
 
-    if (Production && Production->Storage && !PrepareSupermarket(OutError))
-        return false;
-    if (!Production && !PlanBiomassSupply(Command, Rows, OutError))
-        return false;
-    if ((!Production || Production->InternalFuelRate > 0.0) && !PlanGeneratorPipes(Command, Rows, OutError))
-        return false;
-    for (int32 Index = 0; Index < Rows.Num(); ++Index)
-        if (!ProcessRow(Rows[Index], BiomassOffsets.IsValidIndex(Index) ? BiomassOffsets[Index] : INDEX_NONE, OutError))
+    if (!Command.PowerStorageGrid)
+    {
+        if (Production && Production->Storage && !PrepareSupermarket(OutError))
             return false;
+        if (!Production && !PlanBiomassSupply(Command, Rows, OutError))
+            return false;
+        if ((!Production || Production->InternalFuelRate > 0.0) && !PlanGeneratorPipes(Command, Rows, OutError))
+            return false;
+        for (int32 Index = 0; Index < Rows.Num(); ++Index)
+            if (!ProcessRow(Rows[Index], BiomassOffsets.IsValidIndex(Index) ? BiomassOffsets[Index] : INDEX_NONE, OutError))
+                return false;
+    }
 
     if (!bNoFoundations)
     {
@@ -405,15 +413,23 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
         PreviousLightweightMode = Lightweight->GetInt();
         Lightweight->SetWithCurrentPriority(0);
     }
-    if (!BuildFloorPlatforms(!bNoFoundations, bSave, OutError) || !BuildExternalPower(OutError))
-        return false;
-    if (Production && Production->Storage &&
-        (!BuildSupermarketStorage(OutError) || (!bNoFoundations && !AddSupermarketFoundations(OutError))))
-        return false;
-    if (Production ? !BuildProductionLogistics(*Production, Rows, OutError) : !ConnectRows(Rows, OutError))
-        return false;
-    if (!bNoFoundations && (!BuildPortPlatform(OutError) || !BuildRoof(OutError)))
-        return false;
+    if (Command.PowerStorageGrid)
+    {
+        if (!BuildPowerStorageGrid(*Command.PowerStorageGrid, OutError))
+            return false;
+    }
+    else
+    {
+        if (!BuildFloorPlatforms(!bNoFoundations, bSave, OutError) || !BuildExternalPower(OutError))
+            return false;
+        if (Production && Production->Storage &&
+            (!BuildSupermarketStorage(OutError) || (!bNoFoundations && !AddSupermarketFoundations(OutError))))
+            return false;
+        if (Production ? !BuildProductionLogistics(*Production, Rows, OutError) : !ConnectRows(Rows, OutError))
+            return false;
+        if (!bNoFoundations && (!BuildPortPlatform(OutError) || !BuildRoof(OutError)))
+            return false;
+    }
 
     if (!MeasureBlueprint(bSave, Measurement, OutError, Expected))
         return false;

@@ -28,6 +28,8 @@ enum class EBuildable : uint8
     Splitter,
     Merger,
     PowerPole,
+    /// 蓄电池，用于阵列蓝图。
+    PowerStorage,
     Foundation,
     Pipeline,
     Pipeline2,
@@ -101,6 +103,8 @@ struct FFactoryCommandToken
 struct FFactoryCommand
 {
     TArray<FFactoryCommandToken> Rows;
+    /// 蓄电池阵列的列数、排数和层数。
+    TOptional<FIntVector> PowerStorageGrid;
     FString BlueprintName;
     TOptional<int32> BeltTier; // optional belt tier override (1-6 for Mk1-Mk6)
     TOptional<FString> GeneratorFuel;

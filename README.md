@@ -143,6 +143,16 @@ ctest --test-dir /tmp/factoryspawner-production-tests --output-on-failure
 
 末条命令使用了示例截图中的机器排，全部省略了配方。手动排机器还支持 `floorHeight`、`beltTier`、`maxFootprint`、`portSide`、`noFoundations`、`noSigns`、`name`、`icon` 和燃油发电机使用的 `fuel`。
 
+### 蓄电池阵列
+
+~~~text
+/FactorySpawner powerStorage 8x8x8, name 蓄电池塔 8x8x8
+~~~
+
+三个数字依次表示每排台数、每层排数和楼层数。示例生成 512 台蓄电池，总储能 51,200 MWh。蓄电池按 6 米间距铺开，每层蛇形接线，跨层电线沿楼板外侧连接。放下蓝图后，把电网接到底层标有 POWER STORAGE 的电线杆。
+
+默认铺设楼板和顶盖，按蓄电池和接线高度计算层距。支持使用 `floorHeight` 指定最小层距、`maxFootprint` 限制含外侧电线杆的占地、`portSide` 指定接电侧，也支持 `noFoundations`、`noSigns`、`name` 和 `icon`。单张阵列最多 8,192 台。
+
 ### 按产量规划产线
 
 `plan` 和 `build` 的目标写成 `物品=每分钟产量`，产量可以是正小数。固体单位为件/分钟，液体和气体单位为 m³/分钟。物品可用当前游戏语言的显示名、短 ID 或完整类名，例如 `转子`、`Rotor`、`Desc_Rotor_C`。名称重合时用 ID。`floor` 按配方定位，选了替代配方就填写该替代配方的 ID。

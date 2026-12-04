@@ -62,6 +62,29 @@ bool FFactoryCommandParser::ParseCommand(const FString& Input, FFactoryCommand& 
         TArray<FString> Parts;
         Group.ParseIntoArrayWS(Parts);
 
+        if (Parts[0].Equals(TEXT("powerStorage"), ESearchCase::IgnoreCase))
+        {
+            constexpr int32 MaxStorageCount = 8192;
+            TArray<FString> Dimensions;
+            if (Parts.Num() == 2)
+                Parts[1].ToLower().ParseIntoArray(Dimensions, TEXT("x"), false);
+            FIntVector Grid;
+            if (Command.PowerStorageGrid || Dimensions.Num() != 3 ||
+                !LexTryParseString(Grid.X, *Dimensions[0]) || !LexTryParseString(Grid.Y, *Dimensions[1]) ||
+                !LexTryParseString(Grid.Z, *Dimensions[2]) ||
+                !FMath::IsWithinInclusive(Grid.X, 1, MaxStorageCount) ||
+                !FMath::IsWithinInclusive(Grid.Y, 1, MaxStorageCount) ||
+                !FMath::IsWithinInclusive(Grid.Z, 1, MaxStorageCount) ||
+                int64(Grid.X) * Grid.Y * Grid.Z > MaxStorageCount)
+            {
+                OutError = FString::Printf(TEXT("Use powerStorage columns x rows x floors without spaces (e.g. powerStorage 8x8x8); maximum %d units."),
+                                           MaxStorageCount);
+                return false;
+            }
+            Command.PowerStorageGrid = Grid;
+            continue;
+        }
+
         if (Parts[0].Equals(TEXT("maxFootprint"), ESearchCase::IgnoreCase))
         {
             if (!ParseMaxFootprint(Parts, Command.MaxFootprintMeters, OutError))
@@ -202,11 +225,18 @@ bool FFactoryCommandParser::ParseCommand(const FString& Input, FFactoryCommand& 
         Command.Rows.Add(MoveTemp(Token));
     }
 
-    if (Command.Rows.IsEmpty())
+    if (Command.PowerStorageGrid && (!Command.Rows.IsEmpty() || Command.BeltTier || Command.GeneratorFuel))
+    {
+        OutError = TEXT("powerStorage cannot be combined with machine rows, beltTier or fuel.");
+        return false;
+    }
+    if (!Command.PowerStorageGrid && Command.Rows.IsEmpty())
     {
         OutError = TEXT("Specify at least one machine row");
         return false;
     }
+    if (Command.PowerStorageGrid && !bHasFloorHeight)
+        Command.FloorHeightMeters = 0;
     OutCommand = MoveTemp(Command);
     return true;
 }
