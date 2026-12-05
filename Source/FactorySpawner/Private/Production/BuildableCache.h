@@ -31,8 +31,12 @@ class FACTORYSPAWNER_API UBuildableCache : public UObject
   public:
     // Buildable class loader
     template <typename T>
-    TSubclassOf<T> GetBuildableClass(EBuildable Type);
+    TSubclassOf<T> GetBuildableClass(EBuildable Type)
+    {
+        return LoadBuildableClass(Type);
+    }
 
+    TSubclassOf<class AFGBuildableConveyorBelt> GetBeltClassForTier(int32 Tier);
     void SetBeltClass(int32 Tier);
     void SetLiftClass(int32 Tier);
     void SetPipelineClass(int32 Tier);
@@ -42,6 +46,7 @@ class FACTORYSPAWNER_API UBuildableCache : public UObject
     
     // Get the highest unlocked pipeline tier (1-2), defaults to 1 if none found
     int32 GetHighestUnlockedPipelineTier(UWorld* World);
+    bool HasPipelinePumpMk2(UWorld* World);
 
     // Recipe loader
     TSubclassOf<UFGRecipe> GetRecipeClass(const FString& Recipe, TSubclassOf<AFGBuildableManufacturer> ProducedIn,
@@ -50,6 +55,8 @@ class FACTORYSPAWNER_API UBuildableCache : public UObject
     void ClearCache();
 
   private:
+    UClass* LoadBuildableClass(EBuildable Type);
+
     // Instance-level caches
     UPROPERTY()
     TMap<EBuildable, TSubclassOf<AFGBuildable>> CachedClasses;
