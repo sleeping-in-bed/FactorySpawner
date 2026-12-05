@@ -94,6 +94,25 @@ namespace
         return !Solve(Recipes, {}, Input, Result, Error) && Error.find("cold-start") != std::string::npos;
     }
 
+    /// 共用入口的余量按各排的剩余产能分摊，遇到限速支路后重新分配。
+    bool StartupHeadroom()
+    {
+        const auto Shared = AllocateStartupHeadroom({2.0, 3.0, 1.0}, {
+            {100.0, {{0, 30.0}, {1, 15.0}, {2, 20.0}}},
+            {40.0, {{0, 30.0}}}
+        });
+        const auto Sink = AllocateStartupHeadroom({2.0, 2.0, 2.0}, {
+            {60.0, {{0, 20.0}, {1, 20.0}, {-1, 20.0}}}
+        });
+        const auto ShortSupply = AllocateStartupHeadroom({2.0, 2.0, 1.0}, {
+            {15.0, {{0, 20.0}}},
+            {30.0, {{1, 10.0}, {2, 10.0}}}
+        });
+        return Near(Shared[0], 4.0 / 3.0) && Near(Shared[1], 8.0 / 3.0) && Near(Shared[2], 1.0) &&
+            Near(Sink[0], 1.0) && Near(Sink[1], 1.0) && Near(Sink[2], 2.0) &&
+            Near(ShortSupply[0], 1.0) && Near(ShortSupply[1], 2.0) && Near(ShortSupply[2], 1.0);
+    }
+
     /// 超出单机带管容量时增加台数并降频，低于最低时钟或台数溢出时返回失败。
     bool MachineCapacity()
     {
@@ -114,7 +133,8 @@ int main()
         {"fluid byproducts", FluidByproducts},
         {"recycled startup", RecycledStartup},
         {"unseeded loop", RejectsUnseededLoop},
-        {"machine capacity", MachineCapacity}
+        {"machine capacity", MachineCapacity},
+        {"startup headroom", StartupHeadroom}
     };
     int Failures = 0;
     for (const auto& [Name, Run] : Tests)

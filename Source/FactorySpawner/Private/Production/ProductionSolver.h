@@ -106,6 +106,17 @@ namespace FactorySpawner::Production
         int PerRow;
     };
 
+    /// 一段共享物流的容量和各机器排在稳态时占用的流量。负排号代表固定流量。
+    struct StartupCapacity
+    {
+        double Capacity;
+        std::map<int, double> Rates;
+    };
+
+    /// 在物流有余量时按比例提高各排时钟，已达上限的支路释放剩余容量给其他排。
+    std::vector<double> AllocateStartupHeadroom(const std::vector<double>& MaxMultipliers,
+                                                 const std::vector<StartupCapacity>& Limits);
+
     /// 按配方、外部供给和目标产量计算稳定运行方案，并检查循环能否启动。
     bool Solve(const std::vector<Recipe>& Recipes, const std::set<std::string>& RawResources,
                const Request& Input, Solution& Result, std::string& Error);

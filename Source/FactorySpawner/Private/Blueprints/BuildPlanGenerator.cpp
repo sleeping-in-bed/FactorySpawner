@@ -342,7 +342,10 @@ bool FBuildPlanGenerator::GenerateMeasuredBlueprint(const FFactoryCommand& Comma
     const FMeasuredCandidate& Best = SelectMeasuredCandidate(Candidates, Valid);
     OutError.Reset();
     if (!bSave)
+    {
+        StartupPowerDelta = Best.Measurement.StartupPowerDelta;
         return true;
+    }
 
     FLayoutCandidate& Winner = Candidates[Best.Index];
     Floors = MoveTemp(Winner.Floors);
@@ -431,6 +434,7 @@ bool FBuildPlanGenerator::GenerateBlueprint(const FFactoryCommand& Command, cons
             return false;
     }
 
+    Measurement.StartupPowerDelta = StartupPowerDelta;
     if (!MeasureBlueprint(bSave, Measurement, OutError, Expected))
         return false;
     return !bSave || SaveBlueprint(Command.BlueprintName, Rows, Measurement, OutError);
@@ -981,7 +985,10 @@ AFGBuildable* FBuildPlanGenerator::SpawnMachine(const FVector& Location, EBuilda
                 }
             }
             if (Underclock.IsSet() && Production)
+            {
                 Man->SetPendingPotential(Underclock.GetValue() / 100.0f);
+                RowConveyors.Last().Manufacturers.Add(Man);
+            }
             else if (Underclock.IsSet() && RCO && Player)
                 RCO->Server_PasteSettings(Man, Player, Recipe, Underclock.GetValue() / 100.0f, 1.0f, nullptr, nullptr);
         }

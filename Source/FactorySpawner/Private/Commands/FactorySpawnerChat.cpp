@@ -307,6 +307,12 @@ EExecutionStatus AFactorySpawnerChat::RunBlueprintCommand(FString Joined, FBluep
         Reply(Error, FLinearColor::Red);
         return EExecutionStatus::UNCOMPLETED;
     }
+    if (bProduction && Generator.GetStartupPowerDelta() > 0.0)
+    {
+        Result.Summary = DescribeProduction(Plan, Generator.GetStartupPowerDelta());
+        Reply(FString::Printf(TEXT("Peak machine power with startup reserve: %.0f MW"),
+                             Plan.PeakPowerMW + Generator.GetStartupPowerDelta()), FLinearColor::Gray);
+    }
     Result.MaterialSummary = Generator.GetMaterialSummary();
     if (!Result.MaterialSummary.IsEmpty())
         Reply(Result.MaterialSummary, FLinearColor::Gray);

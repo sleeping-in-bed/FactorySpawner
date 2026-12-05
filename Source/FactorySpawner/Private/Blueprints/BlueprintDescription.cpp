@@ -87,7 +87,7 @@ FString FBuildPlanGenerator::DescribeBlueprint(const TArray<FPreparedRow>& Rows,
     FMaterialRates Stock;
     FMaterialRates Supply;
     const bool bSupermarket = Production && Production->Storage.IsSet();
-    double EstimatedPower = Production ? Production->PeakPowerMW : 0.0;
+    double EstimatedPower = Production ? Production->PeakPowerMW + StartupPowerDelta : 0.0;
     double RatedGeneration = 0.0;
     int32 UnspecifiedMachines = 0;
     int32 PowerStorageCount = 0;

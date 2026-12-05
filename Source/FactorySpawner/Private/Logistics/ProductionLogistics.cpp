@@ -5,6 +5,8 @@
 #include "Algo/Count.h"
 #include "Production/BuildableCache.h"
 #include "Production/ProductionPlan.h"
+#include "Production/ProductionSolver.h"
+#include "Buildables/FGBuildableManufacturer.h"
 #include "Buildables/FGBuildablePipelinePump.h"
 #include "Buildables/FGBuildableSplitterSmart.h"
 #include "Buildables/FGBuildableWidgetSign.h"
@@ -140,6 +142,7 @@ UFGFactoryConnectionComponent* FBuildPlanGenerator::BuildRowBeltInlet(TConstArra
         FindMeterBeltTier(2.0 * RatePerMachine, Production->BeltTier) == 0)
     {
         // Split into six equal streams and return one upstream. The trunk carries six shares and the machines get five.
+        RowConveyors.Last().bLimitedIntake = true;
         const FVector MergerPosition = Position + FVector(0.0, bRowTurned ? 450.0 : -450.0, 0.0);
         const auto MergerPorts = SpawnSplitterOrMerger(MergerPosition, EBuildable::Merger, bRowTurned);
         auto* Output = FindBeltPort(MergerPorts, EFactoryConnectionDirection::FCD_OUTPUT);
@@ -193,7 +196,10 @@ UFGFactoryConnectionComponent* FBuildPlanGenerator::BuildRowBeltInlet(TConstArra
         else if (Production && Counts[Branch] < LargestGroup)
             MeterTier = FindMeterBeltTier(Counts[Branch] * RatePerMachine, Production->BeltTier);
         if (MeterTier > 0)
+        {
+            RowConveyors.Last().bLimitedIntake = true;
             SpawnBeltAndConnect(Output, Receiver, {}, {}, {}, true, MeterTier);
+        }
         else
             SpawnLiftOrBeltAndConnect(Output, Receiver);
         if (bBuildFailed)
@@ -678,6 +684,7 @@ TArray<FBuildPlanGenerator::FFlowPort> FBuildPlanGenerator::ExpandFlow(FFlowPort
             const FIntVector Shares = ChooseBeltShares(Totals[High], LowRate, Production->BeltCapacity);
             if (Shares.X > 0)
             {
+                FlowCapacityFactor *= double(Shares.X + Shares.Y) / (Shares.X + Shares.Y + Shares.Z);
                 auto Groups = ExpandWeightedBelt(Root, Item, Shares);
                 if (Groups.Num() != 2)
                     return {};
@@ -824,6 +831,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
 {
     if (!BuildGeneratorPipes(OutError))
         return false;
+    using FactorySpawner::Production::StartupCapacity;
     struct FEndpoint
     {
         FFlowPort Port;
@@ -834,6 +842,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         TArray<int32> Edges;
         int32 Line = INDEX_NONE;
         bool bResourceSink = false;
+        int32 SharedInlet = INDEX_NONE;
     };
     struct FEdge
     {
@@ -845,6 +854,23 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
     };
 
     TMap<int32, TArray<FFlowPort>> ResourceSinkFeeds;
+    std::vector<double> MaxMultipliers(Rows.Num(), 1.0);
+    TArray<TArray<int32>> Dependents;
+    Dependents.SetNum(Rows.Num());
+    std::vector<StartupCapacity> Limits;
+    TMap<int32, StartupCapacity> SinkLimits;
+    for (int32 Index = 0; Index < Rows.Num(); ++Index)
+    {
+        const auto& Row = Rows[Index].Plan;
+        const double Clock = Row.Build.ClockPercent.Get(100.0f) / 100.0;
+        // The grouped fuel layouts already have their own startup reserve and fixed pipe groups.
+        const bool bCandidate = Plan.InternalFuelGeneratorsPerGroup == 0 && Row.Recipe && !Row.Outputs.IsEmpty() &&
+                                Row.StartupStock.Amount == 0 && !RowConveyors[Index].bLimitedIntake &&
+                                Clock > MinRate && Clock < 1.0;
+        if (bCandidate)
+            MaxMultipliers[Index] = 1.0 / Clock;
+    }
+
     TSet<FString> MaterialSet;
     for (const auto& Prepared : Rows)
     {
@@ -868,6 +894,8 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         const bool bInternalFuel = Plan.InternalFuelRate > 0.0 && Item == GeneratorFuel;
         TArray<FEndpoint> Sources;
         TArray<FEndpoint> Sinks;
+        TArray<StartupCapacity> SharedInlets;
+        const double Capacity = bPipe ? Plan.PipeCapacity : Plan.BeltCapacity;
         if (bInternalFuel)
         {
             // A lane can accept more fuel than its scheduled share. Its generators consume whatever arrives.
@@ -1050,11 +1078,10 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
             {
                 const double FullDemand = Plan.Imports.FindChecked(Material);
                 const double* SpecifiedSupply = Plan.Supplies.Find(Material);
-                const double Supply = SpecifiedSupply ? FMath::Min(*SpecifiedSupply, FullDemand) : FullDemand;
-                const double Capacity = bPipe ? Plan.PipeCapacity : Plan.BeltCapacity;
-                const int32 Lanes = FMath::Max(1, FMath::CeilToInt(Supply / Capacity));
-                const double LaneRate = SpecifiedSupply ? FMath::Min(*SpecifiedSupply / Lanes, Capacity)
-                                                        : Supply / Lanes;
+                const double PlannedSupply = SpecifiedSupply ? FMath::Min(*SpecifiedSupply, FullDemand) : FullDemand;
+                const int32 Lanes = FMath::Max(1, FMath::CeilToInt(PlannedSupply / Capacity));
+                const double LabelRate = FullDemand / Lanes;
+                const double LaneRate = SpecifiedSupply ? FMath::Min(*SpecifiedSupply / Lanes, Capacity) : Capacity;
                 int32 InletTier = 0;
                 if (!bPipe && SpecifiedSupply)
                     for (int32 Tier = 1; Tier <= Plan.BeltTier; ++Tier)
@@ -1065,7 +1092,8 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                         }
                 for (int32 Lane = 0; Lane < Lanes; ++Lane)
                 {
-                    const FFlowPort Input = SpawnFlowTerminal(true, Item, LaneRate, Lane + 1);
+                    const int32 SharedIndex = SharedInlets.Add({LaneRate, {}});
+                    const FFlowPort Input = SpawnFlowTerminal(true, Item, LabelRate, Lane + 1);
                     const auto Branches = Input ? SplitSupermarketInput(Input, Consumers.Num(), InletTier, Item)
                                                 : TArray<FFlowPort>();
                     if (Branches.Num() != Consumers.Num())
@@ -1079,6 +1107,7 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                         const double Demand = Plan.SupermarketLines[Line].Imports.FindChecked(Material);
                         auto& Source = Sources.Add_GetRef({Branches[Index], INDEX_NONE, Demand / Lanes, false, true});
                         Source.Line = Line;
+                        Source.SharedInlet = SharedIndex;
                     }
                 }
             }
@@ -1291,7 +1320,34 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                            *ItemName, Source.Port.Floor, BranchDeck, Source.Edges.Num());
                 }
             }
+            FlowCapacityFactor = 1.0;
             const auto Ports = ExpandFlow(BranchRoot, true, Source.Edges.Num(), Overflow, Item, Rates);
+            const double TrunkCapacity = Capacity * FlowCapacityFactor;
+            StartupCapacity OutputLimit{TrunkCapacity, {}};
+            StartupCapacity DemandLimit{TrunkCapacity, {}};
+            for (const int32 Index : Source.Edges)
+            {
+                const FEdge& Edge = Edges[Index];
+                const FEndpoint& Sink = Sinks[Edge.Sink];
+                OutputLimit.Rates[Source.Row] += Edge.Rate;
+                DemandLimit.Rates[Sink.Row] += Edge.Rate;
+                if (Source.SharedInlet != INDEX_NONE)
+                    SharedInlets[Source.SharedInlet].Rates[Sink.Row] += Edge.Rate;
+                if (Source.Row == INDEX_NONE)
+                    continue;
+                if (Sink.Row != INDEX_NONE && !Sink.bResourceSink)
+                    Dependents[Source.Row].AddUnique(Sink.Row);
+                const auto& Row = Rows[Source.Row].Plan;
+                const bool bPrimary = Row.Outputs[0].Item == Material;
+                const bool bTarget = Plan.Storage
+                    ? Plan.SupermarketLines[Row.Line].Product == Material : Plan.RequestedProducts.Contains(Material);
+                const bool bDisposal = Sink.bExternal || Sink.bResourceSink;
+                // Limit end products and steady open outputs. A boosted co-product needs a disposal route.
+                if (bTarget || (bPrimary && (bDisposal || Sink.Row == INDEX_NONE)) || (!bPrimary && !bDisposal))
+                    MaxMultipliers[Source.Row] = 1.0;
+            }
+            Limits.push_back(std::move(OutputLimit));
+            Limits.push_back(std::move(DemandLimit));
             if (Ports.Num() != Source.Edges.Num())
             {
                 OutError = FString::Printf(TEXT("Cannot split the %s supply"), *ItemName);
@@ -1302,6 +1358,25 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
         }
         for (auto& Sink : Sinks)
         {
+            const double TrunkCapacity = Sink.Row != INDEX_NONE && RowConveyors[Sink.Row].bLimitedIntake
+                ? Algo::Accumulate(Sink.Edges, 0.0, [&](double Total, int32 Index) { return Total + Edges[Index].Rate; })
+                : Capacity;
+            StartupCapacity SupplyLimit{TrunkCapacity, {}};
+            StartupCapacity IntakeLimit{TrunkCapacity, {}};
+            for (const int32 Index : Sink.Edges)
+            {
+                const auto& Edge = Edges[Index];
+                const int32 SourceRow = Sources[Edge.Source].Row;
+                SupplyLimit.Rates[SourceRow] += Edge.Rate;
+                IntakeLimit.Rates[Sink.Row] += Edge.Rate;
+                if (Sink.bResourceSink)
+                {
+                    auto& Shared = SinkLimits.FindOrAdd(Sink.Row, StartupCapacity{Capacity, {}});
+                    Shared.Rates[SourceRow] += Edge.Rate;
+                }
+            }
+            Limits.push_back(std::move(SupplyLimit));
+            Limits.push_back(std::move(IntakeLimit));
             if (Sink.bResourceSink)
             {
                 for (const int32 EdgeIndex : Sink.Edges)
@@ -1327,6 +1402,12 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
             const auto& Branches = Sources[Edge.Source].Edges;
             if (!bPipe && Branches.ContainsByPredicate([&](int32 Other) { return Edges[Other].Rate > Edge.Rate + MinRate; }))
                 MeterBeltTier = FindMeterBeltTier(Edge.Rate, Plan.BeltTier);
+            if (bMeter || MeterBeltTier > 0)
+            {
+                const double Limit = bMeter ? Edge.Rate : BeltItemsPerMinute(MeterBeltTier);
+                Limits.push_back({Limit, {{Sources[Edge.Source].Row, Edge.Rate}}});
+                Limits.push_back({Limit, {{Sinks[Edge.Sink].Row, Edge.Rate}}});
+            }
             if (!ConnectFlow(Edge.From, Edge.To, Item, bMeter ? Edge.Rate : 0, MeterBeltTier))
             {
                 UE_LOG(LogFactorySpawner, Warning, TEXT("Logistics link failed for %s: %s to %s, at %.2f/min"),
@@ -1335,6 +1416,8 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 return false;
             }
         }
+        for (auto& Shared : SharedInlets)
+            Limits.push_back(std::move(Shared));
     }
 
     // Merge solid byproducts once per physical sink inlet, including different items from independent lines.
@@ -1354,6 +1437,45 @@ bool FBuildPlanGenerator::BuildProductionLogistics(const FProductionPlan& Plan, 
                 OutError = TEXT("Cannot connect a byproduct belt to the AWESOME Sink.");
                 return false;
             }
+    }
+
+    for (auto& Shared : SinkLimits)
+        Limits.push_back(std::move(Shared.Value));
+
+    for (int32 Index = 0; Index < Rows.Num(); ++Index)
+    {
+        if (MaxMultipliers[Index] <= 1.0)
+            continue;
+        TBitArray<> Seen(false, Rows.Num());
+        TArray<int32> Pending = Dependents[Index];
+        while (!Pending.IsEmpty())
+        {
+            const int32 Next = Pending.Pop(EAllowShrinking::No);
+            if (Next == Index)
+            {
+                // Keep every participant at the solved rate until the whole feedback loop can be sped up together.
+                MaxMultipliers[Index] = 1.0;
+                break;
+            }
+            if (!Seen[Next])
+            {
+                Seen[Next] = true;
+                Pending.Append(Dependents[Next]);
+            }
+        }
+    }
+    const auto Multipliers = FactorySpawner::Production::AllocateStartupHeadroom(MaxMultipliers, Limits);
+    for (int32 Index = 0; Index < Rows.Num(); ++Index)
+    {
+        if (Multipliers[Index] <= 1.0 + MinRate)
+            continue;
+        const auto& Row = Rows[Index].Plan;
+        const double Steady = Row.Build.ClockPercent.Get(100.0f) / 100.0;
+        const float Peak = FMath::Min(1.0, Steady * Multipliers[Index]);
+        for (auto* Manufacturer : RowConveyors[Index].Manufacturers)
+            Manufacturer->SetPendingPotential(Peak);
+        StartupPowerDelta += Row.Build.Count * Row.FullMachinePowerMW *
+            (FMath::Pow(Peak, 1.32192809489) - FMath::Pow(Steady, 1.32192809489));
     }
     return true;
 }

@@ -264,6 +264,57 @@ namespace FactorySpawner::Production
         return true;
     }
 
+    std::vector<double> AllocateStartupHeadroom(const std::vector<double>& MaxMultipliers,
+                                                 const std::vector<StartupCapacity>& Limits)
+    {
+        std::vector<double> Multipliers(MaxMultipliers.size(), 1.0);
+        std::vector<double> Growth;
+        Growth.reserve(MaxMultipliers.size());
+        for (double Limit : MaxMultipliers)
+            Growth.push_back(std::max(0.0, Limit - 1.0));
+
+        std::vector<double> Spare;
+        Spare.reserve(Limits.size());
+        for (const auto& Limit : Limits)
+        {
+            double Baseline = 0.0;
+            for (const auto& [Row, Rate] : Limit.Rates)
+                Baseline += Rate;
+            // An intentionally undersupplied branch retains its existing clocks and uses no startup reserve.
+            Spare.push_back(std::max(0.0, Limit.Capacity - Baseline));
+        }
+
+        while (std::any_of(Growth.begin(), Growth.end(), [](double Rate) { return Rate > RateTolerance; }))
+        {
+            double Fraction = 1.0;
+            std::vector<double> Loads(Limits.size(), 0.0);
+            for (std::size_t Index = 0; Index < Limits.size(); ++Index)
+            {
+                for (const auto& [Row, Rate] : Limits[Index].Rates)
+                    if (Row >= 0)
+                        Loads[Index] += Rate * Growth[Row];
+                if (Loads[Index] > RateTolerance)
+                    Fraction = std::min(Fraction, Spare[Index] / Loads[Index]);
+            }
+            for (std::size_t Row = 0; Row < Growth.size(); ++Row)
+            {
+                Multipliers[Row] += Growth[Row] * Fraction;
+                Growth[Row] *= 1.0 - Fraction;
+            }
+            if (Fraction >= 1.0)
+                break;
+            for (std::size_t Index = 0; Index < Limits.size(); ++Index)
+            {
+                Spare[Index] = std::max(0.0, Spare[Index] - Loads[Index] * Fraction);
+                if (Spare[Index] <= RateTolerance && Loads[Index] > RateTolerance)
+                    for (const auto& [Row, Rate] : Limits[Index].Rates)
+                        if (Row >= 0 && Rate > 0.0)
+                            Growth[Row] = 0.0;
+            }
+        }
+        return Multipliers;
+    }
+
     int MachinesPerRow(double LanesAtFullClock, double Clock)
     {
         const double PerRow = LanesAtFullClock > RateTolerance

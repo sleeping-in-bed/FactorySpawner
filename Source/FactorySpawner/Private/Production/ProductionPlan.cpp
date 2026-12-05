@@ -1025,6 +1025,7 @@ bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionReque
             Row.Floor = Order.Floor;
             Row.ClockPercent = Clock * 100;
             Flow.Recipe = Classes[Order.RecipeIndex];
+            Flow.FullMachinePowerMW = BasePeak;
             Flow.Line = Order.Line;
             if (!Order.StartupItem.IsEmpty())
             {
@@ -1121,8 +1122,9 @@ FString DescribeAlternateRecipes(const TSet<TSubclassOf<UFGRecipe>>& Recipes, bo
         FString::Join(Names, bChinese ? TEXT("、") : TEXT(", "));
 }
 
-FString DescribeProduction(const FProductionPlan& Plan)
+FString DescribeProduction(const FProductionPlan& Plan, double StartupPowerDelta)
 {
+    const double PeakPower = Plan.PeakPowerMW + StartupPowerDelta;
     int32 Machines = 0;
     TSet<TSubclassOf<UFGRecipe>> Recipes;
     for (const FProductionRow& Row : Plan.Rows)
@@ -1198,7 +1200,7 @@ FString DescribeProduction(const FProductionPlan& Plan)
         }
         FString Summary = FString::Printf(TEXT("%d machines, estimated machine peak %.0f MW\nFull-load inputs: %s\n"
                                                "Planned supply: %s"),
-                                           Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Offered));
+                                           Machines, PeakPower, *DescribeRates(Plan.Imports), *DescribeRates(Offered));
         if (!Lines.IsEmpty())
             Summary += TEXT("\nRefill estimate with all branches open: ") + FString::Join(Lines, TEXT(", "));
         if (!Plan.Exports.IsEmpty())
@@ -1206,7 +1208,7 @@ FString DescribeProduction(const FProductionPlan& Plan)
         return Summary + SinkSummary + AlternateSummary;
     }
     FString Summary = FString::Printf(TEXT("%d machines, estimated machine peak %.0f MW\nInputs: %s\nOutputs: %s"),
-                                     Machines, Plan.PeakPowerMW, *DescribeRates(Plan.Imports), *DescribeRates(Plan.Exports));
+                                     Machines, PeakPower, *DescribeRates(Plan.Imports), *DescribeRates(Plan.Exports));
     if (Plan.ResidueToBurn > 0)
         Summary += FString::Printf(TEXT("\nInternal heavy oil residue processed: %.2f m3/min"), Plan.ResidueToBurn);
     if (Plan.InternalFuelRate > 0)

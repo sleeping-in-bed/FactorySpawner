@@ -82,6 +82,7 @@ struct FProductionRow
     bool bResourceSink = false;
     /// 单台机器开机时预填的物品和数量。
     FItemAmount StartupStock;
+    double FullMachinePowerMW = 0.0;
 };
 
 struct FSupermarketLine
@@ -130,5 +131,5 @@ bool SolveProduction(const TArray<FProductionRecipe>& Recipes, const TSet<FStrin
                      TMap<FString, double>& Imports, TMap<FString, double>& Exports, FString& Error);
 bool BuildProductionPlan(UWorld* World, UBuildableCache* Cache, FProductionRequest Request,
                          int32 BeltTier, int32 PipeTier, FFactoryCommand& Command, FProductionPlan& Plan, FString& Error);
-FString DescribeProduction(const FProductionPlan& Plan);
+FString DescribeProduction(const FProductionPlan& Plan, double StartupPowerDelta = 0.0);
 FString DescribeAlternateRecipes(const TSet<TSubclassOf<UFGRecipe>>& Recipes, bool bChinese);

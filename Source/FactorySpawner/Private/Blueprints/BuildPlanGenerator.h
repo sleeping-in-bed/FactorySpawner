@@ -6,6 +6,7 @@
 class UBuildableCache;
 class AFGBuildable;
 class AFGBuildableConveyorLift;
+class AFGBuildableManufacturer;
 class UFGItemDescriptor;
 class UFGRecipe;
 class AFGCharacterPlayer;
@@ -39,6 +40,7 @@ class FBuildPlanGenerator
     bool Generate(const FFactoryCommand& Command, FString& OutError, const FProductionPlan* Plan = nullptr,
                   bool bSave = true);
     const FString& GetMaterialSummary() const { return MaterialSummary; }
+    double GetStartupPowerDelta() const { return StartupPowerDelta; }
     /// 返回实际搭建的机器排数，包含占地限制下拆出的短排。
     int32 GetBuiltRowCount() const { return RowConveyors.Num(); }
 
@@ -66,6 +68,7 @@ class FBuildPlanGenerator
         int32 Lifts = 0;
         /// 规划的平台楼层数。
         int32 FloorCount = 0;
+        double StartupPowerDelta = 0.0;
         /// 按物品类记录的建材件数。
         TMap<TSubclassOf<UFGItemDescriptor>, int64> MaterialCosts;
         /// 各类建材件数之和。
@@ -122,6 +125,8 @@ class FBuildPlanGenerator
         TMap<FString, UFGPipeConnectionComponent*> PipeOutputs;
         UFGFactoryConnectionComponent* GeneratorSolidPort = nullptr;
         UFGFactoryConnectionComponent* NuclearWaste = nullptr;
+        TArray<AFGBuildableManufacturer*> Manufacturers;
+        bool bLimitedIntake = false;
     };
 
     struct FBiomassSection
@@ -273,6 +278,8 @@ class FBuildPlanGenerator
     double RowZ = 0;
     const FProductionPlan* Production = nullptr;
     FString MaterialSummary;
+    double StartupPowerDelta = 0.0;
+    double FlowCapacityFactor = 1.0;
     UFGPowerConnectionComponent* FirstMachinePole = nullptr;
     int32 LogisticsJunction = 0;
     TOptional<FVector2D> FootprintLimit;
