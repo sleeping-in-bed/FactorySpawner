@@ -42,6 +42,7 @@ namespace
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_HeatFusedFrame_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_HeavyOilResidue_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_DilutedFuel_C")},
+        {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_PolyesterFabric_C")},
         {&FProductionRequest::bRecommendedAlts, TEXT("Recipe_Alternate_TurboBlendFuel_C")},
         {&FProductionRequest::bRecommendedAlts, RecycledPlastic},
         {&FProductionRequest::bRecommendedAlts, RecycledRubber},
@@ -73,6 +74,7 @@ namespace
         {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CoatedIronPlate_C")},
         {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CoatedCable_C")},
         {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_ElectroAluminumScrap_C")},
+        {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_Silica_C")},
         {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_AlcladCasing_C")},
         {&FProductionRequest::bComplexAlts, TEXT("Recipe_Alternate_CopperRotor_C")}
     };
